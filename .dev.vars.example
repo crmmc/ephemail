@@ -1,0 +1,11 @@
+# 本地开发 secrets：cf dev 从 .dev.vars 读取 bindings.secret()。
+# 请替换为真实值；未启用的发件渠道可删除对应行。
+ADMIN_PASSWORD=change-me
+JWT_TOKEN=change-me-to-a-long-random-secret
+RESEND_API_KEY=replace-with-resend-api-key
+SENDFLARE_API_KEY=replace-with-sendflare-api-key
+CYBERPERSONS_API_KEY=replace-with-cyberpersons-api-key
+
+# 纯文本绑定通过环境变量传入（不从 .dev.vars 读取），例如：
+# MAIL_DOMAIN=example.test npm run dev
+# MAIL_DOMAIN=example.test FORWARD_RULES="vip=vip@example.com,*=all@example.com" npm run dev

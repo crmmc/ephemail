@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { loginAs } from "./harness/app.ts";
+import { apiRequest, assertError, dbAll, dbValue, seedMailbox, seedUser, setupMailboxEnv, TEST_PASSWORD } from "./harness/mailboxes.ts";
+
+test("batch favorite and forward enforce ownership and validate payloads", async () => {
+  const env = await setupMailboxEnv();
+  const adminId = await seedUser(env, "admin", { role: "admin" });
+  const aliceId = await seedUser(env, "alice");
+  const bobId = await seedUser(env, "bob");
+  const m1 = await seedMailbox(env, "m1@example.com", { ownerId: aliceId });
+  const m2 = await seedMailbox(env, "m2@example.com", { ownerId: aliceId });
+  const m3 = await seedMailbox(env, "m3@example.com", { ownerId: bobId, favorite: true });
+  const m4 = await seedMailbox(env, "m4@example.com", { ownerId: adminId, favorite: true });
+  const admin = await loginAs(env, "admin", TEST_PASSWORD);
+  const alice = await loginAs(env, "alice", TEST_PASSWORD);
+  const bob = await loginAs(env, "bob", TEST_PASSWORD);
+  const batch = (app: Parameters<typeof apiRequest>[0], body: unknown) => apiRequest(app, "POST", "/api/mailboxes/batch", body);
+  const favFlags = async () => (await dbAll<{ is_favorite: number }>(env, "SELECT is_favorite FROM user_mailboxes WHERE mailbox_id IN (?, ?, ?, ?) ORDER BY mailbox_id", m1, m2, m3, m4)).results.map((row) => row.is_favorite);
+  assert.deepEqual((await batch(alice, { ids: [m1, m2], action: "favorite" })).body, { ok: true, data: { updated: 2 } });
+  assert.deepEqual(await favFlags(), [1, 1, 1, 1]);
+  assert.equal((await batch(alice, { ids: [m1, m3], action: "unfavorite" })).status, 403);
+  assert.deepEqual(await favFlags(), [1, 1, 1, 1]);
+  assert.equal((await batch(admin, { ids: [m1], action: "favorite" })).status, 403);
+  assert.deepEqual((await batch(admin, { ids: [m4], action: "unfavorite" })).body, { ok: true, data: { updated: 1 } });
+  assert.deepEqual((await batch(alice, { ids: [m1], action: "unfavorite" })).body, { ok: true, data: { updated: 1 } });
+  assert.deepEqual((await batch(alice, { ids: [m1], action: "forward", forwardTo: " Fwd@Example.com " })).body, { ok: true, data: { updated: 1 } });
+  assert.equal(await dbValue(env, "SELECT forward_to FROM mailboxes WHERE id = ?", m1), "fwd@example.com");
+  assertError(await batch(alice, { ids: [m1], action: "forward", forwardTo: "not-mail" }), 400, "VALIDATION_ERROR");
+  assertError(await batch(alice, { ids: [m1], action: "forward" }), 400, "VALIDATION_ERROR");
+  assert.deepEqual((await batch(admin, { ids: [m3], action: "forward", forwardTo: "owner@example.com" })).body, { ok: true, data: { updated: 1 } });
+  assert.equal((await batch(bob, { ids: [m1], action: "clearForward" })).status, 403);
+  assert.deepEqual((await batch(admin, { ids: [m1, m3], action: "clearForward" })).body, { ok: true, data: { updated: 2 } });
+  assert.deepEqual((await dbAll(env, "SELECT forward_to FROM mailboxes WHERE id IN (?, ?)", m1, m3)).results, [{ forward_to: null }, { forward_to: null }]);
+});
