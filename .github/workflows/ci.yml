@@ -89,6 +89,7 @@ jobs:
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           version: "0.13.0"
+          enable-cache: false
       - name: Semgrep
         run: uvx --from "semgrep==${SEMGREP_VERSION}" semgrep scan --config auto --error worker src
 
