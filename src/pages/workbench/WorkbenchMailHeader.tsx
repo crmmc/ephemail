@@ -1,4 +1,5 @@
 import Icon from "../../components/Icon.tsx";
+import AutoRefreshToggle from "../../components/AutoRefreshToggle.tsx";
 
 interface Props {
   address: string;
@@ -8,10 +9,12 @@ interface Props {
   canSend: boolean;
   hasForward: boolean;
   isFavorite: boolean;
+  autoRefresh: boolean;
   refreshing: boolean;
   onCopy: () => void;
   onOpenSidebar: () => void;
   onSwitchFolder: (folder: "inbox" | "sent") => void;
+  onToggleAutoRefresh: (checked: boolean) => void;
   onRefresh: () => void;
   onCompose: () => void;
   onForward: () => void;
@@ -27,10 +30,12 @@ export default function WorkbenchMailHeader({
   canSend,
   hasForward,
   isFavorite,
+  autoRefresh,
   refreshing,
   onCopy,
   onOpenSidebar,
   onSwitchFolder,
+  onToggleAutoRefresh,
   onRefresh,
   onCompose,
   onForward,
@@ -68,6 +73,9 @@ export default function WorkbenchMailHeader({
           </button>
         </div>
         <span className="spacer" />
+        {folder === "inbox" && (
+          <AutoRefreshToggle checked={autoRefresh} onChange={onToggleAutoRefresh} />
+        )}
         <button className="btn btn-sm" onClick={onRefresh} disabled={refreshing}>
           <Icon name="refresh" size={14} />{refreshing ? "刷新中…" : "刷新"}
         </button>

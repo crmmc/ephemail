@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Navigate, useNavigate } from "react-router";
+import AutoRefreshToggle from "../components/AutoRefreshToggle.tsx";
 import EmailList from "../components/EmailList.tsx";
 import Icon from "../components/Icon.tsx";
 import MailReaderPane from "../components/MailReaderPane.tsx";
@@ -19,7 +20,8 @@ export default function MailboxPage() {
   const session = sessionQuery.data?.authenticated === true ? sessionQuery.data : null;
   const mailbox = session?.role === "mailbox" ? session.mailbox : undefined;
   const address = mailbox?.address ?? "";
-  const emailsQuery = useEmails(address);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const emailsQuery = useEmails(address, { autoRefresh });
   const emails = emailsQuery.emails;
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -138,6 +140,7 @@ export default function MailboxPage() {
             <input className="input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索发件人 / 主题" aria-label="搜索邮件" />
           </div>
           <span className="spacer" />
+          <AutoRefreshToggle checked={autoRefresh} onChange={setAutoRefresh} />
           <button className="btn btn-sm" onClick={() => { void refresh(); }} disabled={refreshing}>
             <Icon name="refresh" size={14} />{refreshing ? "刷新中…" : "刷新"}
           </button>

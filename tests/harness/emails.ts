@@ -26,6 +26,7 @@ export interface ListPage {
   nextAfterId: number;
   nextBeforeId: number | null;
   hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
 }
 
 export async function seedMessage(env: TestEnv, mailboxId: number, seed: MessageSeed = {}): Promise<number> {

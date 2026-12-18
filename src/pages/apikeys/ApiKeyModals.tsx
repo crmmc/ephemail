@@ -107,7 +107,8 @@ export function ApiKeyRevealModal({
         <button className="btn" onClick={copy}>
           <Icon name="copy" size={14} />复制密钥
         </button>
-        <div className="section-title">接码调用示例</div>
+        <div className="section-title">调用示例</div>
+        <p className="form-hint">完整接口、参数与返回格式见项目仓库 docs/api.md。</p>
         <pre className="code-block">{`curl -H "Authorization: Bearer ${revealed.key}" \\
   "${origin}/api/v1/wait?mailbox=you@example.com&after_id=0&timeout=25"`}</pre>
       </div>

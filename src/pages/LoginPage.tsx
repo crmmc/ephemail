@@ -43,7 +43,7 @@ export default function LoginPage() {
           <span>ephemail</span>
         </div>
         <h1>登录</h1>
-        <p className="login-desc">自用临时邮箱服务</p>
+        <p className="login-desc">临时邮箱与邮件管理平台</p>
         <label className="form-label" htmlFor="login-user">用户名或邮箱地址</label>
         <input
           id="login-user"

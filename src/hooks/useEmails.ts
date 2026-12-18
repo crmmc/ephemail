@@ -4,20 +4,24 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { api, withQuery } from "../lib/api.ts";
 import type { EmailDetail, EmailListResult, EmailSummary } from "../types.ts";
 import {
+  AUTO_REFRESH_INTERVAL_MS,
   createPollingState,
-  pollingDelayMs,
-  recordPollOutcome,
   setPollingPaused,
   type PollingState,
 } from "../utils/polling.ts";
 
 const PAGE_LIMIT = 50;
+const MAX_INCREMENTAL_BATCHES = 5;
 
 export interface EmailsData {
   items: EmailSummary[];
   afterId: number;
   beforeId: number | null;
   hasMoreBefore: boolean;
+}
+
+export interface UseEmailsOptions {
+  autoRefresh?: boolean;
 }
 
 function emptyEmailsData(): EmailsData {
@@ -87,7 +91,8 @@ export interface UseEmailsResult {
   clearMailbox: () => Promise<{ deletedCount: number }>;
 }
 
-export function useEmails(mailbox: string): UseEmailsResult {
+export function useEmails(mailbox: string, options: UseEmailsOptions = {}): UseEmailsResult {
+  const autoRefresh = options.autoRefresh === true;
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ["emails", mailbox] as const, [mailbox]);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
@@ -130,47 +135,52 @@ export function useEmails(mailbox: string): UseEmailsResult {
       }
     };
 
-    async function runIncremental(): Promise<{ hasNew: boolean }> {
+    async function runIncremental(): Promise<{ hasNew: boolean; hasMoreAfter: boolean }> {
       const afterId = afterIdRef.current;
-      const page = await queryClient.fetchQuery<EmailListResult>({
-        queryKey: ["emails", mailbox, "incremental", afterId],
-        queryFn: () =>
-          api.get<EmailListResult>(
-            withQuery("/api/emails", {
-              mailbox,
-              after_id: afterId > 0 ? afterId : undefined,
-              limit: PAGE_LIMIT,
-            }),
-          ),
-        staleTime: 0,
-        gcTime: 0,
-      });
-      if (cancelled) return { hasNew: false };
+      const page = await api.get<EmailListResult>(
+        withQuery("/api/emails", {
+          mailbox,
+          after_id: afterId > 0 ? afterId : undefined,
+          limit: PAGE_LIMIT,
+        }),
+      );
+      if (cancelled) return { hasNew: false, hasMoreAfter: false };
       const prev = queryClient.getQueryData<EmailsData>(queryKey);
       const merged = mergeIncremental(prev, page);
       queryClient.setQueryData<EmailsData>(queryKey, merged.data);
       afterIdRef.current = merged.data.afterId;
-      return { hasNew: merged.hasNew };
+      return { hasNew: merged.hasNew, hasMoreAfter: page.hasMoreAfter };
+    }
+
+    async function runIncrementalBatches(): Promise<void> {
+      const first = await runIncremental();
+      if (!first.hasMoreAfter) return;
+      for (let batch = 1; batch < MAX_INCREMENTAL_BATCHES; batch += 1) {
+        if (cancelled) return;
+        const next = await runIncremental();
+        if (!next.hasMoreAfter) return;
+      }
     }
 
     function schedule(): void {
       clearTimer();
-      if (cancelled || pollStateRef.current.paused) return;
+      if (cancelled || !autoRefresh || pollStateRef.current.paused) return;
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
         void pollOnce();
-      }, pollingDelayMs(pollStateRef.current));
+      }, AUTO_REFRESH_INTERVAL_MS);
     }
 
     async function pollOnce(): Promise<void> {
-      if (cancelled || pollStateRef.current.paused) return;
+      if (cancelled || !autoRefresh || pollStateRef.current.paused) return;
+      if (queryClient.getQueryData<EmailsData>(queryKey) === undefined) {
+        schedule();
+        return;
+      }
       try {
-        const result = await runIncremental();
-        if (cancelled) return;
-        pollStateRef.current = recordPollOutcome(pollStateRef.current, result.hasNew ? "new" : "empty");
+        await runIncrementalBatches();
       } catch {
-        if (cancelled) return;
-        pollStateRef.current = recordPollOutcome(pollStateRef.current, "error");
+        // 自动刷新失败时静默等待下一个周期重试。
       }
       schedule();
     }
@@ -182,12 +192,11 @@ export function useEmails(mailbox: string): UseEmailsResult {
         return;
       }
       pollStateRef.current = setPollingPaused(pollStateRef.current, false);
-      void pollOnce();
+      if (autoRefresh) void pollOnce();
     };
 
     refreshRef.current = async () => {
       clearTimer();
-      pollStateRef.current = recordPollOutcome(pollStateRef.current, "manual");
       try {
         if (queryClient.getQueryData<EmailsData>(queryKey) === undefined) {
           const next = await queryClient.fetchQuery<EmailsData>({
@@ -198,21 +207,25 @@ export function useEmails(mailbox: string): UseEmailsResult {
           if (!cancelled) afterIdRef.current = next.afterId;
           return;
         }
-        await runIncremental();
+        await runIncrementalBatches();
       } finally {
         schedule();
       }
     };
 
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    if (!document.hidden) schedule();
+    if (autoRefresh) {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      const current = queryClient.getQueryData<EmailsData>(queryKey);
+      if (current !== undefined && !document.hidden) void pollOnce();
+      else schedule();
+    }
 
     return () => {
       cancelled = true;
       clearTimer();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [mailbox, queryClient, queryKey, fetchLatest]);
+  }, [mailbox, queryClient, queryKey, fetchLatest, autoRefresh]);
 
   const markReadMutation = useMutation<{ id: number; isRead: true }, Error, number>({
     mutationFn: (id) => api.post<{ id: number; isRead: true }>(`/api/emails/${id}/read`),
