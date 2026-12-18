@@ -41,6 +41,8 @@ export default function WorkbenchPage() {
     inboxListItems,
     sentListItems,
     canSend,
+    autoRefresh,
+    setAutoRefresh,
     refreshing,
     selectMailbox,
     handleMailboxDeleted,
@@ -115,10 +117,12 @@ export default function WorkbenchPage() {
             canSend={canSend}
             hasForward={activeMailbox.forwardTo !== null && activeMailbox.forwardTo !== ""}
             isFavorite={activeMailbox.isFavorite}
+            autoRefresh={autoRefresh}
             refreshing={refreshing}
             onCopy={copyAddress}
             onOpenSidebar={() => setSidebarOpen(true)}
             onSwitchFolder={switchFolder}
+            onToggleAutoRefresh={setAutoRefresh}
             onRefresh={() => { void refresh(); }}
             onCompose={() => setComposeOpen(true)}
             onForward={() => setForwardOpen(true)}

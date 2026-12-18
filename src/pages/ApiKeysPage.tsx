@@ -1,7 +1,6 @@
 import { useState } from "react";
 import Icon from "../components/Icon.tsx";
 import { ConfirmDialog } from "../components/Modal.tsx";
-import { API_ENDPOINTS } from "../constants/apiEndpoints.ts";
 import { useApiKeys, useCreateApiKey, useRevokeApiKey } from "../hooks/useApiKeys.ts";
 import { useSession } from "../hooks/useSession.ts";
 import { DEFAULT_SETTINGS, useSettings } from "../hooks/useSettings.ts";
@@ -60,11 +59,12 @@ export default function ApiKeysPage() {
       </div>
 
       <div className="info-box">
-        <div className="info-title">接码接口认证方式</div>
+        <div className="info-title">开放 API 文档</div>
         <p>
           请求头携带 <code>Authorization: Bearer &lt;key&gt;</code> 或 <code>X-API-Key: &lt;key&gt;</code>。
           密钥归属创建它的用户，权限与邮箱配额跟随该用户；完整密钥仅在创建时展示一次。
           接口统一返回 <code>{`{ ok: true, data }`}</code> 或 <code>{`{ ok: false, error: { code, message } }`}</code>，{rateNote}
+          完整接口、请求参数与请求/响应示例见项目仓库 <code>docs/api.md</code>。
         </p>
       </div>
 
@@ -99,28 +99,6 @@ export default function ApiKeysPage() {
               ))}
             </tbody>
           </table>
-        </div>
-      </div>
-
-      <div className="section-block">
-        <div className="section-title">接码接口速查</div>
-        <div className="panel-box">
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr><th>方法</th><th>路径</th><th>说明</th></tr>
-              </thead>
-              <tbody>
-                {API_ENDPOINTS.map(([method, path, description]) => (
-                  <tr key={`${method}-${path}`}>
-                    <td><span className={`badge badge-method method-${method.toLowerCase()}`}>{method}</span></td>
-                    <td><code className="inline-code">{path}</code></td>
-                    <td className="muted">{description}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </div>
       </div>
 

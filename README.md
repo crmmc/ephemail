@@ -47,6 +47,12 @@ ephemail 是运行在 Cloudflare Workers 上的临时邮箱服务。项目通过
 | 系统设置 | 收信数量、单封大小、收信频率、API Key 限流、默认查看窗口与会话有效期保存在数据库，保存后即时生效 |
 | 工程化 | Hono + D1 + R2 + React Router + TanStack Query；`npm test` 覆盖后端接口、权限、限流、收信、发件与前端纯函数 |
 
+## 开放 API
+
+使用「API 密钥」页面创建的密钥调用 `/api/v1` 接口（`Authorization: Bearer <key>` 或 `X-API-Key: <key>`）。支持域名查询、批量创建/认领邮箱、增量拉取邮件与验证码、长轮询等待新邮件、读取邮件详情与原始 EML、删除邮件与邮箱。
+
+完整认证方式、限流规则、错误码与公共数据结构，以及每个接口的请求参数、返回字段和请求/响应示例，见：[docs/api.md](./docs/api.md)。
+
 ## 界面展示
 
 ### 生成邮箱
@@ -133,7 +139,7 @@ npm run deploy        # 构建并部署到 Cloudflare
 
 ## 部署到 Cloudflare
 
-项目使用 `cf` CLI（`cf` 1.x）与 `cloudflare.config.ts`，不使用 Wrangler 配置文件。部署前先执行 `npx cf auth login` 完成认证。
+项目使用 `cf` CLI（`cf` 1.x）与 `cloudflare.config.ts`，不使用 Wrangler 配置文件。部署前先执行 `npx cf auth login` 完成认证。若希望由 LLM 或自动化 Agent 按步骤部署，见 [docs/llm-deploy.md](./docs/llm-deploy.md)。
 
 1. 创建与 `cloudflare.config.ts` 中绑定同名的 D1 数据库与 R2 存储桶：
 

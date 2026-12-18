@@ -233,12 +233,6 @@
   font-size: 18px;
 }
 
-.login-desc {
-  margin: 0 0 18px;
-  color: var(--muted);
-  font-size: 13px;
-}
-
 .login-card .form-label {
   margin: 10px 0 4px;
 }
@@ -254,16 +248,38 @@
   margin-top: 8px;
 }
 
-.login-hint {
-  margin: 10px 0 0;
+.login-footer {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   font-size: 12px;
   color: var(--muted);
-  text-align: center;
 }
 
-.login-hint.faint {
+.login-github-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.login-footer-dot {
   color: var(--faint);
-  margin-top: 4px;
+  line-height: 1;
+}
+
+.login-footer-link {
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.login-footer-link:hover {
+  color: var(--text);
+  text-decoration: underline;
 }
 
 .page-container {
@@ -686,6 +702,52 @@
   font-size: 12px;
   color: var(--muted);
   line-height: 1.55;
+}
+
+.about-project {
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.about-project p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.65;
+}
+
+.about-project strong {
+  color: var(--text);
+}
+
+.about-project-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.about-project-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 12.5px;
+}
+
+.about-project-links a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.about-project-links a:hover {
+  text-decoration: underline;
+}
+
+.about-project-meta {
+  color: var(--faint);
+  font-size: 12px;
 }
 
 @media (max-width: 760px) {

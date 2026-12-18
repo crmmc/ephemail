@@ -26,6 +26,7 @@ export function useWorkbench() {
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmDeleteEmail, setConfirmDeleteEmail] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSidebarQuery(sidebarInput.trim()), 200);
@@ -62,7 +63,7 @@ export function useWorkbench() {
   const isResolvingMailbox =
     activeMailbox === null &&
     (allMailboxesQuery.isPending || allItems.some((mailbox) => !deletedIdsRef.current.has(mailbox.id)));
-  const emailsQuery = useEmails(address);
+  const emailsQuery = useEmails(address, { autoRefresh: autoRefresh && folder === "inbox" });
   const sentQuery = useSentEmails(address);
   const deleteSentMutation = useDeleteSent();
   const bindingMutation = useUpdateMailboxBinding();
@@ -228,6 +229,8 @@ export function useWorkbench() {
     inboxListItems,
     sentListItems,
     canSend,
+    autoRefresh,
+    setAutoRefresh,
     refreshing,
     selectMailbox,
     handleMailboxDeleted,

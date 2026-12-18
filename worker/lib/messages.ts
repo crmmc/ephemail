@@ -44,6 +44,7 @@ export interface EmailListResult {
   nextAfterId: number;
   nextBeforeId: number | null;
   hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
 }
 
 const MESSAGE_COLUMNS =
@@ -107,6 +108,7 @@ export async function listEmails(
       )
       .bind(...params, query.afterId, query.limit + 1)
       .all<MessageRow>();
+    const hasMoreAfter = results.length > query.limit;
     const pageRows = results.slice(0, query.limit);
     const items = pageRows.map((row) => mapEmailSummary(row, access.mailbox.address));
     const last = items[items.length - 1];
@@ -116,6 +118,7 @@ export async function listEmails(
       nextAfterId: last?.id ?? query.afterId,
       nextBeforeId: first?.id ?? null,
       hasMoreBefore: false,
+      hasMoreAfter,
     };
   }
 
@@ -134,6 +137,7 @@ export async function listEmails(
     nextAfterId: last?.id ?? 0,
     nextBeforeId: first?.id ?? null,
     hasMoreBefore,
+    hasMoreAfter: false,
   };
 }
 

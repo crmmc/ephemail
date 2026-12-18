@@ -66,6 +66,7 @@ export interface EmailListResult {
   nextAfterId: number;
   nextBeforeId: number | null;
   hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
 }
 
 export interface SentSummary {

@@ -21,25 +21,31 @@ test("GET /api/emails paginates with id cursors, supports after_id polling, and 
 
   const all = await step("mailbox=m1@example.com");
   assert.deepEqual(all.items.map((item) => item.id), ids);
-  assert.deepEqual([all.nextAfterId, all.nextBeforeId, all.hasMoreBefore], [ids[4], ids[0], false]);
+  assert.deepEqual([all.nextAfterId, all.nextBeforeId, all.hasMoreBefore, all.hasMoreAfter], [ids[4], ids[0], false, false]);
   assert.deepEqual(all.items[0], {
     id: ids[0], mailbox: "m1@example.com", sender: "sender@example.com", senderName: null, subject: "S1",
     preview: "preview-1", code: null, receivedAt: base + 1000, isRead: false,
   });
   const latest = await step("mailbox=M1@EXAMPLE.COM&limit=2");
   assert.deepEqual(latest.items.map((item) => item.id), [ids[3], ids[4]]);
-  assert.deepEqual([latest.nextAfterId, latest.nextBeforeId, latest.hasMoreBefore, latest.items[0].mailbox], [ids[4], ids[3], true, "m1@example.com"]);
+  assert.deepEqual([latest.nextAfterId, latest.nextBeforeId, latest.hasMoreBefore, latest.hasMoreAfter, latest.items[0].mailbox], [ids[4], ids[3], true, false, "m1@example.com"]);
   const older = await step(`mailbox=m1@example.com&before_id=${ids[3]}&limit=2`);
   assert.deepEqual(older.items.map((item) => item.id), [ids[1], ids[2]]);
-  assert.deepEqual([older.nextAfterId, older.nextBeforeId, older.hasMoreBefore], [ids[2], ids[1], true]);
+  assert.deepEqual([older.nextAfterId, older.nextBeforeId, older.hasMoreBefore, older.hasMoreAfter], [ids[2], ids[1], true, false]);
   const oldest = await step(`mailbox=m1@example.com&before_id=${ids[1]}&limit=2`);
-  assert.deepEqual([oldest.items.map((item) => item.id), oldest.nextAfterId, oldest.nextBeforeId, oldest.hasMoreBefore], [[ids[0]], ids[0], ids[0], false]);
+  assert.deepEqual([oldest.items.map((item) => item.id), oldest.nextAfterId, oldest.nextBeforeId, oldest.hasMoreBefore, oldest.hasMoreAfter], [[ids[0]], ids[0], ids[0], false, false]);
   const empty = await step(`mailbox=m1@example.com&after_id=${ids[4]}`);
-  assert.deepEqual([empty.items, empty.nextAfterId, empty.nextBeforeId, empty.hasMoreBefore], [[], ids[4], null, false]);
+  assert.deepEqual([empty.items, empty.nextAfterId, empty.nextBeforeId, empty.hasMoreBefore, empty.hasMoreAfter], [[], ids[4], null, false, false]);
   const fresh = await seedMessage(env, m1, { subject: "S6", receivedAt: base + 6000 });
   const polled = await step(`mailbox=m1@example.com&after_id=${ids[4]}`);
-  assert.deepEqual([polled.items.map((item) => item.id), polled.nextAfterId], [[fresh], fresh]);
+  assert.deepEqual([polled.items.map((item) => item.id), polled.nextAfterId, polled.hasMoreAfter], [[fresh], fresh, false]);
   assert.deepEqual((await step("mailbox=m1@example.com&after_id=0&limit=2")).items.map((item) => item.id), [ids[4], fresh]);
+  const extraA = await seedMessage(env, m1, { subject: "S7", receivedAt: base + 7000 });
+  const extraB = await seedMessage(env, m1, { subject: "S8", receivedAt: base + 8000 });
+  const firstPage = await step(`mailbox=m1@example.com&after_id=${ids[4]}&limit=2`);
+  assert.deepEqual([firstPage.items.map((item) => item.id), firstPage.nextAfterId, firstPage.hasMoreAfter], [[fresh, extraA], extraA, true]);
+  const secondPage = await step(`mailbox=m1@example.com&after_id=${extraA}&limit=2`);
+  assert.deepEqual([secondPage.items.map((item) => item.id), secondPage.nextAfterId, secondPage.hasMoreAfter], [[extraB], extraB, false]);
   assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM messages WHERE mailbox_id = ? AND is_read = 1", m1), 0);
 
   for (const query of ["", "mailbox=bad", "mailbox=m1@example.com&limit=0", "mailbox=m1@example.com&limit=201",
