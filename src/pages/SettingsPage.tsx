@@ -29,6 +29,7 @@ const WINDOW_FIELDS: FieldDef[] = [
 ];
 
 const ALL_FIELDS: FieldDef[] = [...RECEIVE_FIELDS, ...OTHER_FIELDS, ...WINDOW_FIELDS];
+const REPO_URL = "https://github.com/crmmc/ephemail";
 
 export default function SettingsPage() {
   const sessionQuery = useSession();
@@ -150,6 +151,28 @@ export default function SettingsPage() {
         <section className="panel-box settings-card settings-card-wide">
           <div className="settings-card-head">查看窗口</div>
           {renderFields(WINDOW_FIELDS)}
+        </section>
+        <section className="panel-box settings-card settings-card-wide">
+          <div className="settings-card-head">关于项目</div>
+          <div className="about-project">
+            <p>
+              <strong>ephemail</strong> 是一个运行在 Cloudflare Workers 上的开源临时邮箱服务，使用 D1 存储邮件元数据、R2 保存原始 EML，支持多域名收信、验证码提取、邮箱管理、邮件转发与开放 API。
+            </p>
+            <div className="about-project-tags">
+              <span className="badge badge-muted">Cloudflare Workers</span>
+              <span className="badge badge-muted">D1</span>
+              <span className="badge badge-muted">R2</span>
+              <span className="badge badge-muted">Email Routing</span>
+              <span className="badge badge-muted">Hono</span>
+              <span className="badge badge-muted">React</span>
+            </div>
+            <div className="about-project-links">
+              <a href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+              <a href={`${REPO_URL}/blob/main/docs/api.md`} target="_blank" rel="noopener noreferrer">API 文档</a>
+              <a href={`${REPO_URL}/blob/main/docs/llm-deploy.md`} target="_blank" rel="noopener noreferrer">LLM 部署指南</a>
+              <span className="about-project-meta">MIT License</span>
+            </div>
+          </div>
         </section>
       </div>
     </div>
