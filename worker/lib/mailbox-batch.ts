@@ -1,5 +1,6 @@
 import type { SessionContext } from "../types.ts";
 import { ApiError } from "./errors.ts";
+import { revokeMailboxAccessStatements } from "./mailbox-admin.ts";
 import type { MailboxBatchInput } from "./mailbox-input.ts";
 import { SQL_IN_CHUNK_SIZE, chunkArray, placeholders } from "./mailboxes.ts";
 
@@ -92,7 +93,21 @@ export async function applyMailboxBatch(
   if (action === "allow" || action === "deny" || action === "forward" || action === "clearForward") {
     await ensureMailboxesExist(db, ids);
     if (session.role !== "admin") await ensureAllOwnedBy(db, session.userId, ids);
-    if (action === "allow") return { updated: await updateMailboxRows(db, ids, "can_login = 1", []) };
+    if (action === "allow") {
+      // 未设密码的邮箱不能登录，开启前整体拒绝，不修改任何邮箱。
+      let withoutPassword = 0;
+      for (const chunk of chunkArray(ids, SQL_IN_CHUNK_SIZE)) {
+        const row = await db
+          .prepare(`SELECT COUNT(*) AS total FROM mailboxes WHERE id IN (${placeholders(chunk.length)}) AND password_hash IS NULL`)
+          .bind(...chunk)
+          .first<{ total: number }>();
+        withoutPassword += row?.total ?? 0;
+      }
+      if (withoutPassword > 0) {
+        throw new ApiError("PASSWORD_REQUIRED", `所选邮箱中有 ${withoutPassword} 个未设置密码，请先设置密码`, 400);
+      }
+      return { updated: await updateMailboxRows(db, ids, "can_login = 1", []) };
+    }
     if (action === "deny") {
       return { updated: await updateMailboxRows(db, ids, "can_login = 0, auth_version = auth_version + 1", []) };
     }
@@ -155,6 +170,8 @@ export async function applyMailboxBatch(
           db.prepare(`DELETE FROM user_mailboxes WHERE mailbox_id IN (${placeholders(chunk.length)})`).bind(...chunk),
         );
       }
+      // 转移让原持有人失去归属：与换绑同一批撤销其密码、会话与转发；无主邮箱不改配置。
+      statements.push(...revokeMailboxAccessStatements(db, transferredIds));
       const now = Date.now();
       for (const id of newlyIds) {
         statements.push(
@@ -178,13 +195,23 @@ export async function applyMailboxBatch(
   // action === "unbind"
   if (session.role !== "admin") throw new ApiError("FORBIDDEN", "仅管理员可执行解绑操作", 403);
   await ensureMailboxesExist(db, ids);
-  let unbound = 0;
+  const ownedIds: number[] = [];
   for (const chunk of chunkArray(ids, SQL_IN_CHUNK_SIZE)) {
-    const result = await db
-      .prepare(`DELETE FROM user_mailboxes WHERE mailbox_id IN (${placeholders(chunk.length)})`)
+    const { results } = await db
+      .prepare(`SELECT mailbox_id FROM user_mailboxes WHERE mailbox_id IN (${placeholders(chunk.length)})`)
       .bind(...chunk)
-      .run();
-    unbound += result.meta.changes;
+      .all<{ mailbox_id: number }>();
+    for (const row of results) ownedIds.push(row.mailbox_id);
   }
-  return { unbound };
+  if (ownedIds.length === 0) return { unbound: 0 };
+  const statements: D1PreparedStatement[] = [];
+  for (const chunk of chunkArray(ownedIds, SQL_IN_CHUNK_SIZE)) {
+    statements.push(
+      db.prepare(`DELETE FROM user_mailboxes WHERE mailbox_id IN (${placeholders(chunk.length)})`).bind(...chunk),
+    );
+  }
+  // 撤销只针对原本有归属的邮箱：混入的无主邮箱保持其登录与转发配置。
+  statements.push(...revokeMailboxAccessStatements(db, ownedIds));
+  await db.batch(statements);
+  return { unbound: ownedIds.length };
 }

@@ -76,15 +76,26 @@ async function seedAdminIfNeeded(env: Env, db: D1Database, username: string): Pr
   }
 }
 
-async function authenticateUser(db: D1Database, username: string, password: string): Promise<SessionContext | null> {
+// 账号不存在、未开放登录或未设密码时也用它跑一次 PBKDF2，让响应耗时与密码错误一致，避免枚举账号。
+const DUMMY_PASSWORD_HASH = "pbkdf2:sha256:mfPOcn9+9OfTQ9mvRbw0DQ==:Tin6mzgMNl4DOG90zunB2J5lkT/bL7ULDfGKgCP+p4s=";
+
+export async function authenticateUser(
+  db: D1Database,
+  username: string,
+  password: string,
+  verify: typeof verifyPassword = verifyPassword,
+): Promise<SessionContext | null> {
   const row = await db
     .prepare(
       "SELECT id, username, password_hash, role, can_send, mailbox_limit, auth_version FROM users WHERE username = ?",
     )
     .bind(username)
     .first<UserRow>();
-  if (row === null) return null;
-  if (!(await verifyPassword(password, row.password_hash))) return null;
+  if (row === null) {
+    await verify(password, DUMMY_PASSWORD_HASH);
+    return null;
+  }
+  if (!(await verify(password, row.password_hash))) return null;
   const role = row.role === "admin" ? "admin" : "user";
   return {
     role,
@@ -96,24 +107,31 @@ async function authenticateUser(db: D1Database, username: string, password: stri
   };
 }
 
-async function authenticateMailbox(db: D1Database, address: string, password: string): Promise<SessionContext | null> {
+export async function authenticateMailbox(
+  db: D1Database,
+  address: string,
+  password: string,
+  verify: typeof verifyPassword = verifyPassword,
+): Promise<SessionContext | null> {
   const row = await db
     .prepare(
       "SELECT id, address, password_hash, can_login, auth_version, view_window_hours FROM mailboxes WHERE address = ?",
     )
     .bind(address)
     .first<MailboxRow>();
-  if (row === null || row.can_login !== 1) return null;
-  const passwordValid =
-    row.password_hash === null ? password === row.address : await verifyPassword(password, row.password_hash);
-  if (!passwordValid) return null;
+  // password_hash 为 NULL 表示未设置密码：无论 can_login 取值如何都不允许登录。
+  if (row === null || row.can_login !== 1 || row.password_hash === null) {
+    await verify(password, DUMMY_PASSWORD_HASH);
+    return null;
+  }
+  if (!(await verify(password, row.password_hash))) return null;
   return {
     role: "mailbox",
     mailboxId: row.id,
     mailboxAddress: row.address,
     authVersion: row.auth_version,
     viewWindowHours: row.view_window_hours,
-    passwordIsDefault: row.password_hash === null,
+    passwordIsDefault: false,
   };
 }
 
@@ -214,15 +232,13 @@ authRoutes.post("/mailbox/password", requireRole("mailbox"), async (c) => {
   const db = c.env.TEMP_MAIL_DB;
 
   const row = await db
-    .prepare("SELECT id, address, password_hash FROM mailboxes WHERE id = ?")
+    .prepare("SELECT id, password_hash FROM mailboxes WHERE id = ?")
     .bind(session.mailboxId)
-    .first<{ id: number; address: string; password_hash: string | null }>();
+    .first<{ id: number; password_hash: string | null }>();
   if (row === null) throw new ApiError("UNAUTHORIZED", "未登录或会话已失效", 401);
 
   const passwordValid =
-    row.password_hash === null
-      ? body.currentPassword === row.address
-      : await verifyPassword(body.currentPassword, row.password_hash);
+    row.password_hash !== null && (await verifyPassword(body.currentPassword, row.password_hash));
   if (!passwordValid) throw new ApiError("INVALID_CREDENTIALS", "当前密码不正确", 401);
 
   const passwordHash = await hashPassword(newPassword);

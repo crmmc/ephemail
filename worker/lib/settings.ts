@@ -5,6 +5,10 @@ export interface Settings {
   apiKeyRateLimitPerMinute: number;
   defaultViewWindowHours: number;
   sessionExpireDays: number;
+  maxMailboxes: number;
+  maxInboundPerMinuteGlobal: number;
+  maxSendPerMinutePerUser: number;
+  maxSendPerDayPerUser: number;
 }
 
 export type SettingsKey = keyof Settings;
@@ -17,6 +21,10 @@ export const DEFAULT_SETTINGS: Settings = {
   apiKeyRateLimitPerMinute: 120,
   defaultViewWindowHours: 24,
   sessionExpireDays: 7,
+  maxMailboxes: 10000,
+  maxInboundPerMinuteGlobal: 600,
+  maxSendPerMinutePerUser: 100,
+  maxSendPerDayPerUser: 500,
 };
 
 interface SettingDefinition {
@@ -33,6 +41,10 @@ const SETTINGS_DEFINITIONS: readonly SettingDefinition[] = [
   { key: "apiKeyRateLimitPerMinute", column: "api_key_rate_limit_per_minute", label: "API Key 调用限流", min: 1 },
   { key: "defaultViewWindowHours", column: "default_view_window_hours", label: "默认邮箱登录查看窗口", min: 0 },
   { key: "sessionExpireDays", column: "session_expire_days", label: "登录会话有效期", min: 1 },
+  { key: "maxMailboxes", column: "max_mailboxes", label: "全站邮箱总数上限", min: 1 },
+  { key: "maxInboundPerMinuteGlobal", column: "max_inbound_per_minute_global", label: "全站每分钟最多收信", min: 1 },
+  { key: "maxSendPerMinutePerUser", column: "max_send_per_minute_per_user", label: "每用户每分钟发信", min: 1 },
+  { key: "maxSendPerDayPerUser", column: "max_send_per_day_per_user", label: "每用户每日发信", min: 1 },
 ];
 
 const DEFINITION_BY_KEY = new Map<string, SettingDefinition>(

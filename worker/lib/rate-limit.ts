@@ -74,14 +74,16 @@ export class LoginRateLimiter {
   }
 }
 
-interface ApiKeyEntry {
+const FIXED_WINDOW_PRUNE_THRESHOLD = 1024;
+
+interface FixedWindowEntry {
   windowStart: number;
   count: number;
 }
 
-export class ApiKeyRateLimiter {
+export class FixedWindowRateLimiter {
   private readonly now: Clock;
-  private readonly entries = new Map<string, ApiKeyEntry>();
+  private readonly entries = new Map<string, FixedWindowEntry>();
 
   constructor(now: Clock = Date.now) {
     this.now = now;
@@ -89,6 +91,7 @@ export class ApiKeyRateLimiter {
 
   consume(key: string, limit: number): RateLimitResult {
     const now = this.now();
+    this.prune(now);
     let entry = this.entries.get(key);
     if (entry === undefined || now - entry.windowStart >= WINDOW_MS) {
       entry = { windowStart: now, count: 0 };
@@ -99,6 +102,14 @@ export class ApiKeyRateLimiter {
     }
     entry.count += 1;
     return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  // 键（用户 id、会话主体）数量没有上限，只清理窗口已结束的条目，避免 Map 只增不删。
+  private prune(now: number): void {
+    if (this.entries.size < FIXED_WINDOW_PRUNE_THRESHOLD) return;
+    for (const [key, entry] of this.entries) {
+      if (now - entry.windowStart >= WINDOW_MS) this.entries.delete(key);
+    }
   }
 }
 

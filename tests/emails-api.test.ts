@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTestApp, jsonRequest, loginAs } from "./harness/app.ts";
 import { HOUR_MS, HTML_EML, RAW_EML, deletedKeys, seedMessage, seedRaw, setCounts, type ListPage } from "./harness/emails.ts";
-import { apiOk, apiRequest, assertError, dbValue, seedMailbox, seedUser, setupMailboxEnv, TEST_PASSWORD } from "./harness/mailboxes.ts";
+import { apiOk, apiRequest, assertError, dbValue, seedMailbox, seedUser, setupMailboxEnv, TEST_MAILBOX_PASSWORD, TEST_PASSWORD } from "./harness/mailboxes.ts";
 
 test("GET /api/emails paginates with id cursors, supports after_id polling, and validates input", async () => {
   const env = await setupMailboxEnv();
@@ -52,8 +52,11 @@ test("GET /api/emails paginates with id cursors, supports after_id polling, and 
     "mailbox=m1@example.com&after_id=abc", `mailbox=m1@example.com&after_id=${ids[1]}&before_id=${ids[4]}`, "mailbox=m1@example.com&before_id=0"]) {
     assertError(await apiRequest(alice, "GET", `/api/emails?${query}`), 400, "VALIDATION_ERROR");
   }
-  assertError(await apiRequest(alice, "GET", "/api/emails?mailbox=m2@example.com"), 403, "FORBIDDEN");
-  assertError(await apiRequest(alice, "GET", "/api/emails?mailbox=missing@example.com"), 404, "NOT_FOUND");
+  const foreignMailbox = await apiRequest(alice, "GET", "/api/emails?mailbox=m2@example.com");
+  const missingMailbox = await apiRequest(alice, "GET", "/api/emails?mailbox=missing@example.com");
+  assertError(foreignMailbox, 404, "NOT_FOUND");
+  assertError(missingMailbox, 404, "NOT_FOUND");
+  assert.deepEqual(foreignMailbox.body, missingMailbox.body);
   assertError(await apiRequest(createTestApp(env), "GET", "/api/emails?mailbox=m1@example.com"), 401, "UNAUTHORIZED");
 });
 
@@ -135,7 +138,7 @@ test("GET /api/emails/:id/raw returns binary EML and 404 when raw is missing", a
   ]);
   assertError(await jsonRequest(alice, `/api/emails/${missing}/raw`), 404, "NOT_FOUND");
   assertError(await jsonRequest(alice, `/api/emails/${emptyKey}/raw`), 404, "NOT_FOUND");
-  assertError(await jsonRequest(bob, `/api/emails/${msg}/raw`), 403, "FORBIDDEN");
+  assertError(await jsonRequest(bob, `/api/emails/${msg}/raw`), 404, "NOT_FOUND");
   assertError(await jsonRequest(alice, "/api/emails/abc/raw"), 400, "VALIDATION_ERROR");
   assertError(await jsonRequest(createTestApp(env), `/api/emails/${msg}/raw`), 401, "UNAUTHORIZED");
 });
@@ -143,16 +146,16 @@ test("GET /api/emails/:id/raw returns binary EML and 404 when raw is missing", a
 test("mailbox sessions only read mail inside the effective view window", async () => {
   const env = await setupMailboxEnv();
   const aliceId = await seedUser(env, "alice");
-  const mWin = await seedMailbox(env, "win@example.com", { ownerId: aliceId, canLogin: true });
-  const mOpen = await seedMailbox(env, "open@example.com", { ownerId: aliceId, canLogin: true, viewWindowHours: 0 });
+  const mWin = await seedMailbox(env, "win@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
+  const mOpen = await seedMailbox(env, "open@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD, viewWindowHours: 0 });
   const now = Date.now();
   const oldKey = await seedRaw(env, "win@example.com", "old-uuid", RAW_EML, now - 25 * HOUR_MS);
   const oldMsg = await seedMessage(env, mWin, { key: oldKey, receivedAt: now - 25 * HOUR_MS });
   const recentMsg = await seedMessage(env, mWin, { receivedAt: now - 60_000 });
   const oldOpenMsg = await seedMessage(env, mOpen, { receivedAt: now - 100 * HOUR_MS });
   await setCounts(env, mWin, 2, 2);
-  const winSession = await loginAs(env, "win@example.com", "win@example.com");
-  const openSession = await loginAs(env, "open@example.com", "open@example.com");
+  const winSession = await loginAs(env, "win@example.com", TEST_MAILBOX_PASSWORD);
+  const openSession = await loginAs(env, "open@example.com", TEST_MAILBOX_PASSWORD);
 
   const list = await apiOk<ListPage>(winSession, "GET", "/api/emails?mailbox=win@example.com");
   assert.deepEqual(list.items.map((item) => item.id), [recentMsg]);
@@ -227,7 +230,7 @@ test("DELETE /api/emails?mailbox= clears only owned mailbox mail and R2 objects"
   const env = await setupMailboxEnv();
   const aliceId = await seedUser(env, "alice");
   const bobId = await seedUser(env, "bob");
-  const m1 = await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true });
+  const m1 = await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
   const m2 = await seedMailbox(env, "m2@example.com", { ownerId: bobId });
   const keys = ["eml/m1-1.eml", "eml/m1-2.eml"];
   for (const key of [...keys, "eml/m2-1.eml"]) await env.MAIL_EML.put(key, "raw");
@@ -239,7 +242,7 @@ test("DELETE /api/emails?mailbox= clears only owned mailbox mail and R2 objects"
   await setCounts(env, m2, 1, 1);
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
   const bob = await loginAs(env, "bob", TEST_PASSWORD);
-  const mailbox = await loginAs(env, "m1@example.com", "m1@example.com");
+  const mailbox = await loginAs(env, "m1@example.com", TEST_MAILBOX_PASSWORD);
   env.MAIL_EML.clearOps();
 
   assert.deepEqual((await apiRequest(alice, "DELETE", "/api/emails?mailbox=M1@Example.com")).body, { ok: true, data: { deletedCount: 3 } });
@@ -249,10 +252,14 @@ test("DELETE /api/emails?mailbox= clears only owned mailbox mail and R2 objects"
   assert.deepEqual(await dbValue(env, "SELECT unread_count FROM mailboxes WHERE id = ?", m1), 0);
   assert.deepEqual([await dbValue(env, "SELECT message_count FROM mailboxes WHERE id = ?", m2), await dbValue(env, "SELECT COUNT(*) AS total FROM messages WHERE mailbox_id = ?", m2)], [1, 1]);
 
+  // 单邮箱会话没有清空权限（角色不足仍是 403）；bob 清空他人邮箱与清空不存在的邮箱返回同一个 404。
   assertError(await apiRequest(mailbox, "DELETE", "/api/emails?mailbox=m1@example.com"), 403, "FORBIDDEN");
-  assertError(await apiRequest(bob, "DELETE", "/api/emails?mailbox=m1@example.com"), 403, "FORBIDDEN");
+  const foreignClear = await apiRequest(bob, "DELETE", "/api/emails?mailbox=m1@example.com");
+  const missingClear = await apiRequest(alice, "DELETE", "/api/emails?mailbox=missing@example.com");
+  assertError(foreignClear, 404, "NOT_FOUND");
+  assertError(missingClear, 404, "NOT_FOUND");
+  assert.deepEqual(foreignClear.body, missingClear.body);
   assertError(await apiRequest(alice, "DELETE", "/api/emails"), 400, "VALIDATION_ERROR");
-  assertError(await apiRequest(alice, "DELETE", "/api/emails?mailbox=missing@example.com"), 404, "NOT_FOUND");
 
   const failKey = "eml/m1-fail.eml";
   await env.MAIL_EML.put(failKey, "raw");
@@ -270,8 +277,8 @@ test("admins and other users cannot read, download, read-mark, or delete foreign
   const adminId = await seedUser(env, "admin", { role: "admin" });
   const aliceId = await seedUser(env, "alice");
   const bobId = await seedUser(env, "bob");
-  const mAlice = await seedMailbox(env, "a@example.com", { ownerId: aliceId, canLogin: true });
-  const mBob = await seedMailbox(env, "b@example.com", { ownerId: bobId, canLogin: true });
+  const mAlice = await seedMailbox(env, "a@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
+  const mBob = await seedMailbox(env, "b@example.com", { ownerId: bobId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
   const mAdmin = await seedMailbox(env, "root@example.com", { ownerId: adminId });
   const aliceKey = await seedRaw(env, "a@example.com", "a-uuid", RAW_EML);
   const bobKey = await seedRaw(env, "b@example.com", "b-uuid", RAW_EML);
@@ -280,7 +287,7 @@ test("admins and other users cannot read, download, read-mark, or delete foreign
   const adminMsg = await seedMessage(env, mAdmin, { key: await seedRaw(env, "root@example.com", "root-uuid", RAW_EML) });
   const admin = await loginAs(env, "admin", TEST_PASSWORD);
   const bob = await loginAs(env, "bob", TEST_PASSWORD);
-  const mailbox = await loginAs(env, "a@example.com", "a@example.com");
+  const mailbox = await loginAs(env, "a@example.com", TEST_MAILBOX_PASSWORD);
 
   for (const response of [
     await apiRequest(admin, "GET", "/api/emails?mailbox=a@example.com"),
@@ -289,18 +296,24 @@ test("admins and other users cannot read, download, read-mark, or delete foreign
     await apiRequest(admin, "DELETE", `/api/emails/${aliceMsg}`),
     await apiRequest(admin, "DELETE", "/api/emails?mailbox=a@example.com"),
     await jsonRequest(admin, `/api/emails/${aliceMsg}/raw`),
-  ]) assertError(response, 403, "FORBIDDEN");
+  ]) assertError(response, 404, "NOT_FOUND");
   assert.deepEqual((await apiOk<ListPage>(admin, "GET", "/api/emails?mailbox=root@example.com")).items.map((item) => item.id), [adminMsg]);
   assert.equal((await apiOk<any>(admin, "GET", `/api/emails/${adminMsg}`)).hasRaw, true);
+  // 他人的邮件与不存在的邮件返回同一个 404 响应，不能借 message 差异确认邮件 id 是否存在。
+  const foreignMessage = await apiRequest(admin, "GET", `/api/emails/${aliceMsg}`);
+  const missingMessage = await apiRequest(admin, "GET", "/api/emails/99999");
+  assertError(missingMessage, 404, "NOT_FOUND");
+  assert.deepEqual(foreignMessage.body, missingMessage.body);
 
-  assertError(await apiRequest(bob, "GET", "/api/emails?mailbox=a@example.com"), 403, "FORBIDDEN");
-  assertError(await apiRequest(bob, "GET", `/api/emails/${aliceMsg}`), 403, "FORBIDDEN");
-  assertError(await apiRequest(bob, "DELETE", `/api/emails/${aliceMsg}`), 403, "FORBIDDEN");
+  assertError(await apiRequest(bob, "GET", "/api/emails?mailbox=a@example.com"), 404, "NOT_FOUND");
+  assertError(await apiRequest(bob, "GET", `/api/emails/${aliceMsg}`), 404, "NOT_FOUND");
+  assertError(await apiRequest(bob, "DELETE", `/api/emails/${aliceMsg}`), 404, "NOT_FOUND");
   assert.deepEqual((await apiOk<ListPage>(mailbox, "GET", "/api/emails?mailbox=a@example.com")).items.map((item) => item.id), [aliceMsg]);
-  assertError(await apiRequest(mailbox, "GET", "/api/emails?mailbox=b@example.com"), 403, "FORBIDDEN");
-  assertError(await apiRequest(mailbox, "GET", `/api/emails/${bobMsg}`), 403, "FORBIDDEN");
-  assertError(await jsonRequest(mailbox, `/api/emails/${bobMsg}/raw`), 403, "FORBIDDEN");
-  assertError(await apiRequest(mailbox, "DELETE", `/api/emails/${bobMsg}`), 403, "FORBIDDEN");
+  assertError(await apiRequest(mailbox, "GET", "/api/emails?mailbox=b@example.com"), 404, "NOT_FOUND");
+  assertError(await apiRequest(mailbox, "GET", `/api/emails/${bobMsg}`), 404, "NOT_FOUND");
+  assertError(await jsonRequest(mailbox, `/api/emails/${bobMsg}/raw`), 404, "NOT_FOUND");
+  assertError(await apiRequest(mailbox, "DELETE", `/api/emails/${bobMsg}`), 404, "NOT_FOUND");
+  // 单邮箱会话没有清空权限：这是角色不足，保持 403。
   assertError(await apiRequest(mailbox, "DELETE", "/api/emails?mailbox=a@example.com"), 403, "FORBIDDEN");
   assert.deepEqual([await dbValue(env, "SELECT is_read FROM messages WHERE id = ?", aliceMsg), env.MAIL_EML.has(aliceKey), env.MAIL_EML.has(bobKey)], [0, true, true]);
 });

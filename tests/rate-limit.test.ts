@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  ApiKeyRateLimiter,
+  FixedWindowRateLimiter,
   LoginRateLimiter,
   getClientIp,
   type RateLimitResult,
@@ -71,9 +71,9 @@ test("login rate limiter escalates bans to 600s and resets after a quiet window"
   expectBlocked(windowLimiter.consume("192.0.2.20"), 30);
 });
 
-test("API key rate limiter enforces a fixed 60s window per key", () => {
+test("fixed window rate limiter enforces one 60s window per key", () => {
   const clock = createClock();
-  const limiter = new ApiKeyRateLimiter(clock.now);
+  const limiter = new FixedWindowRateLimiter(clock.now);
   for (let request = 1; request <= 120; request += 1) expectAllowed(limiter.consume("key-a", 120));
   expectBlocked(limiter.consume("key-a", 120), 60);
   expectAllowed(limiter.consume("key-b", 120));
@@ -85,6 +85,32 @@ test("API key rate limiter enforces a fixed 60s window per key", () => {
 
   for (let request = 1; request <= 2; request += 1) expectAllowed(limiter.consume("key-c", 2));
   expectBlocked(limiter.consume("key-c", 2), 60);
+});
+
+test("fixed window rate limiter drops expired entries once the table exceeds 1024 entries", () => {
+  const clock = createClock();
+  const limiter = new FixedWindowRateLimiter(clock.now);
+  const entryCount = () => (limiter as unknown as { entries: Map<string, unknown> }).entries.size;
+
+  for (let index = 0; index <= 1024; index += 1) expectAllowed(limiter.consume(`stale-${index}`, 1));
+  assert.equal(entryCount(), 1025);
+
+  // 窗口未结束时触发清理，不会误删仍在计数的条目。
+  clock.advance(59_999);
+  expectAllowed(limiter.consume("fresh-1", 2));
+  assert.equal(entryCount(), 1026);
+  expectBlocked(limiter.consume("stale-0", 1), 1);
+
+  // 窗口结束后再触发清理：过期条目被删除，仍在窗口内的 fresh-1 保留且计数延续。
+  clock.advance(1);
+  expectAllowed(limiter.consume("fresh-2", 1));
+  assert.equal(entryCount(), 2);
+  expectAllowed(limiter.consume("fresh-1", 2));
+  expectBlocked(limiter.consume("fresh-1", 2), 60);
+
+  // 被清理的旧 key 再来时开新窗口。
+  expectAllowed(limiter.consume("stale-0", 1));
+  expectBlocked(limiter.consume("stale-0", 1), 60);
 });
 
 test("getClientIp prefers CF-Connecting-IP, then first X-Forwarded-For entry, then unknown", () => {

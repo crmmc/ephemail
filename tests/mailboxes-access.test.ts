@@ -67,19 +67,21 @@ test("getMailboxAccess enforces owner, admin, and mailbox boundaries with view w
   assert.equal((await getMailboxAccess(db, aliceSession, mAlice)).mailbox.address, "a@example.com");
   const adminAccess = await getMailboxAccess(db, adminSession, mAdmin);
   assert.deepEqual([adminAccess.mailbox.id, adminAccess.viewWindowHours], [mAdmin, null]);
-  await rejectsWithCode(getMailboxAccess(db, aliceSession, mBob), "FORBIDDEN");
-  await rejectsWithCode(getMailboxAccess(db, aliceSession, mUnowned), "FORBIDDEN");
-  await rejectsWithCode(getMailboxAccess(db, aliceSession, mAdmin), "FORBIDDEN");
-  await rejectsWithCode(getMailboxAccess(db, adminSession, mBob), "FORBIDDEN");
-  await rejectsWithCode(getMailboxAccess(db, adminSession, mUnowned), "FORBIDDEN");
-  await rejectsWithCode(getMailboxAccess(db, aliceSession, "missing@example.com"), "NOT_FOUND");
+  // 无权访问与不存在统一 404：不能借状态码或 message 确认他人邮箱是否存在。
+  const notFound = { status: 404, code: "NOT_FOUND", message: "邮箱不存在" };
+  await assert.rejects(getMailboxAccess(db, aliceSession, mBob), notFound);
+  await assert.rejects(getMailboxAccess(db, aliceSession, mUnowned), notFound);
+  await assert.rejects(getMailboxAccess(db, aliceSession, mAdmin), notFound);
+  await assert.rejects(getMailboxAccess(db, adminSession, mBob), notFound);
+  await assert.rejects(getMailboxAccess(db, adminSession, mUnowned), notFound);
+  await assert.rejects(getMailboxAccess(db, aliceSession, "missing@example.com"), notFound);
 
   assert.equal((await getMailboxAccess(db, mailboxSession, mAlice)).viewWindowHours, 24);
   const bobMailboxSession = { ...mailboxSession, mailboxId: mBob, mailboxAddress: "b@example.com" };
   assert.equal((await getMailboxAccess(db, bobMailboxSession, "b@example.com")).viewWindowHours, 48);
   const unownedMailboxSession = { ...mailboxSession, mailboxId: mUnowned, mailboxAddress: "u@example.com" };
   assert.equal((await getMailboxAccess(db, unownedMailboxSession, mUnowned)).viewWindowHours, 0);
-  await rejectsWithCode(getMailboxAccess(db, bobMailboxSession, mAlice), "FORBIDDEN");
+  await assert.rejects(getMailboxAccess(db, bobMailboxSession, mAlice), notFound);
   await rejectsWithCode(getMailboxAccess(db, mailboxSession, 99999), "NOT_FOUND");
   await db.prepare("UPDATE settings SET value = 0 WHERE key = ?").bind("default_view_window_hours").run();
   assert.equal((await getMailboxAccess(db, mailboxSession, mAlice)).viewWindowHours, 0);

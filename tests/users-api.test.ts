@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { verifyPassword } from "../worker/lib/crypto.ts";
 import { createTestApp, jsonRequest, loginAs } from "./harness/app.ts";
 import {
-  TEST_PASSWORD, apiOk, apiRequest, assertError, attemptLogin, dbFirst, dbValue, seedMailbox, seedUser, setupMailboxEnv,
+  TEST_MAILBOX_PASSWORD, TEST_PASSWORD, apiOk, apiRequest, assertError, attemptLogin, dbFirst, dbValue, seedMailbox, seedUser, setupMailboxEnv,
 } from "./harness/mailboxes.ts";
 
 interface UserDto { id: number; username: string; role: "admin" | "user"; canSend: boolean; mailboxLimit: number; mailboxCount: number; createdAt: number; }
@@ -15,7 +15,7 @@ test("user admin endpoints reject anonymous, regular user, and mailbox sessions"
   const env = await setupMailboxEnv();
   await seedUser(env, "admin", { role: "admin" });
   const aliceId = await seedUser(env, "alice");
-  await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true });
+  await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
   const endpoints: Array<[string, string, unknown?]> = [
     ["GET", "/api/users"], ["POST", "/api/users", { username: "newuser", password: "secret-123" }],
     ["PATCH", "/api/users/2", { canSend: true }], ["DELETE", "/api/users/2"],
@@ -27,7 +27,7 @@ test("user admin endpoints reject anonymous, regular user, and mailbox sessions"
     assertError(await apiRequest(anon, method, path, json), 401, "UNAUTHORIZED");
   }
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
-  const mailbox = await loginAs(env, "m1@example.com", "m1@example.com");
+  const mailbox = await loginAs(env, "m1@example.com", TEST_MAILBOX_PASSWORD);
   for (const app of [alice, mailbox]) {
     for (const [method, path, json] of endpoints) {
       assertError(await apiRequest(app, method, path, json), 403, "FORBIDDEN");
@@ -128,6 +128,8 @@ test("PATCH /api/users updates normal users and password changes invalidate old 
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
   const admin = await loginAs(env, "admin", TEST_PASSWORD);
   const patch = (body: unknown) => apiRequest(admin, "PATCH", `/api/users/${aliceId}`, body);
+  const key = await apiOk<{ id: number; key: string }>(alice, "POST", "/api/api-keys", { name: "alice-key" });
+  const callWithKey = () => jsonRequest(createTestApp(env), "/api/v1/mailboxes", { headers: { "x-api-key": key.key } });
 
   const updated = await apiOk<{ user: UserDto }>(admin, "PATCH", `/api/users/${aliceId}`, { username: " Alice2 ", mailboxLimit: 1, canSend: true });
   assert.deepEqual([updated.user.username, updated.user.mailboxLimit, updated.user.canSend, updated.user.mailboxCount], ["alice2", 1, true, 2]);
@@ -136,6 +138,15 @@ test("PATCH /api/users updates normal users and password changes invalidate old 
   assert.deepEqual([session.authenticated, session.role, session.username, session.canSend, session.mailboxLimit], [true, "user", "alice2", true, 1]);
   assertError(await attemptLogin(env, "alice", TEST_PASSWORD), 401, "INVALID_CREDENTIALS");
   assert.equal((await attemptLogin(env, "alice2", TEST_PASSWORD)).status, 200);
+  // 只改用户名或配额：API Key 原样可用
+  assert.equal((await callWithKey()).status, 200);
+
+  // 改密与用户名冲突同批提交：整批回滚，密码、auth_version 与 API Key 都原样保留
+  assertError(await patch({ username: "bob", password: "clash-fjwq-63" }), 409, "CONFLICT");
+  assert.equal((await attemptLogin(env, "alice2", TEST_PASSWORD)).status, 200);
+  assert.equal(await dbValue<number>(env, "SELECT auth_version FROM users WHERE id = ?", aliceId), 0);
+  assert.equal(await dbValue<number>(env, "SELECT COUNT(*) AS total FROM api_keys WHERE user_id = ?", aliceId), 1);
+  assert.equal((await callWithKey()).status, 200);
 
   const changed = await apiOk<{ user: UserDto }>(admin, "PATCH", `/api/users/${aliceId}`, { password: "fresh-pass-99" });
   assert.equal(changed.user.username, "alice2");
@@ -143,6 +154,9 @@ test("PATCH /api/users updates normal users and password changes invalidate old 
   assertError(await apiRequest(alice, "GET", "/api/my/mailboxes"), 401, "UNAUTHORIZED");
   assertError(await attemptLogin(env, "alice2", TEST_PASSWORD), 401, "INVALID_CREDENTIALS");
   assert.equal((await attemptLogin(env, "alice2", "fresh-pass-99")).status, 200);
+  // 改密同时删除该用户的 API Key，旧 Key 立即失效
+  assert.equal(await dbValue<number>(env, "SELECT COUNT(*) AS total FROM api_keys WHERE user_id = ?", aliceId), 0);
+  assertError(await callWithKey(), 401, "UNAUTHORIZED");
 
   assertError(await patch({ username: "bob" }), 409, "CONFLICT");
   assertError(await patch({ username: "admin" }), 400, "VALIDATION_ERROR");

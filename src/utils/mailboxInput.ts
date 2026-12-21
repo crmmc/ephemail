@@ -49,7 +49,12 @@ function validateItem(raw: string, domains: ReadonlySet<string>): PastedAddressI
   if (!isValidEmailAddress(address)) {
     return { raw, address, valid: false, reason: "邮箱地址格式不正确" };
   }
-  const domain = address.slice(address.lastIndexOf("@") + 1);
+  const atIndex = address.lastIndexOf("@");
+  // 本地部分的 . + - 会被后端别名归一化吃掉，寄给它的信不会落到这个邮箱。
+  if (/[.+-]/.test(address.slice(0, atIndex))) {
+    return { raw, address, valid: false, reason: "邮箱地址不能包含 . + -" };
+  }
+  const domain = address.slice(atIndex + 1);
   if (!domains.has(domain)) {
     return { raw, address, valid: false, reason: "邮箱域名不在允许列表中" };
   }

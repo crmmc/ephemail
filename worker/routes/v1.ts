@@ -33,7 +33,7 @@ import type { AppEnv, UserSession } from "../types.ts";
 
 export const v1Routes = new Hono<AppEnv>();
 
-const V1_WAIT_POLL_INTERVAL_MS = 1_000;
+const V1_WAIT_POLL_INTERVAL_MS = 2_000;
 const WAIT_MESSAGE_COLUMNS =
   "id, sender, sender_name, subject, verification_code, preview, received_at, is_read";
 

@@ -169,6 +169,10 @@ export interface Settings {
   apiKeyRateLimitPerMinute: number;
   defaultViewWindowHours: number;
   sessionExpireDays: number;
+  maxMailboxes: number;
+  maxInboundPerMinuteGlobal: number;
+  maxSendPerMinutePerUser: number;
+  maxSendPerDayPerUser: number;
 }
 
 export type SettingsPatch = Partial<Settings>;

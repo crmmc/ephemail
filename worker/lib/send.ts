@@ -22,6 +22,7 @@ import {
   type SentRow,
   type SentStatus,
 } from "./sent.ts";
+import { consumeSendQuota, refundSendQuota } from "./usage.ts";
 
 export interface SendEnv {
   RESEND_API_KEY?: string;
@@ -136,6 +137,7 @@ export async function sendSingleEmail(
 ): Promise<{ sent: SentDetail; providerMessageId: string | null }> {
   const user = requireSendPermission(session);
   const mailboxId = await resolveSenderMailbox(db, user, input.from);
+  const quotaConsumed = await consumeSendQuota(db, user, 1);
   let result: AutoSendResult;
   try {
     result = await sendEmailAuto(
@@ -145,6 +147,7 @@ export async function sendSingleEmail(
       providerBasesFromEnv(env),
     );
   } catch (error) {
+    if (quotaConsumed) await refundSendQuota(db, user.userId, 1);
     throw mapSendError(error, mailboxId);
   }
   const sent = await insertSentEmail(
@@ -167,6 +170,7 @@ export async function sendBatchEmails(
   for (const input of inputs) {
     mailboxIds.push(await resolveSenderMailbox(db, user, input.from));
   }
+  const quotaConsumed = await consumeSendQuota(db, user, inputs.length);
   const outcomes = await sendBatchAuto(
     providerKeysFromEnv(env),
     inputs.map(toProviderPayload),
@@ -197,6 +201,8 @@ export async function sendBatchEmails(
     });
     results.push({ index, success: true, sent, providerMessageId: outcome.id });
   }
+  const failedCount = results.filter((entry) => !entry.success).length;
+  if (quotaConsumed && failedCount > 0) await refundSendQuota(db, user.userId, failedCount);
   return { results };
 }
 

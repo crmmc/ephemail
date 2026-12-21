@@ -14,6 +14,7 @@ const EXPECTED_TABLES = [
   "messages",
   "sent_emails",
   "settings",
+  "usage_counters",
   "user_mailboxes",
   "users",
 ];
@@ -45,7 +46,7 @@ async function insertMailbox(db: TestD1, address: string, viewWindowHours: numbe
   return result.meta.last_row_id;
 }
 
-test("d1-init.sql creates seven tables and required indexes", async () => {
+test("d1-init.sql creates eight tables and required indexes", async () => {
   const db = createTestD1();
   await applyInitSql(db);
 
@@ -67,7 +68,7 @@ test("d1-init.sql creates seven tables and required indexes", async () => {
   db.close();
 });
 
-test("d1-init.sql seeds six setting defaults and re-running preserves existing values", async () => {
+test("d1-init.sql seeds ten setting defaults and re-running preserves existing values", async () => {
   const db = createTestD1();
   await applyInitSql(db);
 
@@ -78,8 +79,12 @@ test("d1-init.sql seeds six setting defaults and re-running preserves existing v
     { key: "api_key_rate_limit_per_minute", value: 120 },
     { key: "default_view_window_hours", value: 24 },
     { key: "max_inbound_per_minute", value: 10 },
+    { key: "max_inbound_per_minute_global", value: 600 },
+    { key: "max_mailboxes", value: 10000 },
     { key: "max_message_size_kb", value: 1024 },
     { key: "max_messages_per_mailbox", value: 500 },
+    { key: "max_send_per_day_per_user", value: 500 },
+    { key: "max_send_per_minute_per_user", value: 100 },
     { key: "session_expire_days", value: 7 },
   ]);
 
@@ -91,7 +96,7 @@ test("d1-init.sql seeds six setting defaults and re-running preserves existing v
     .bind("max_messages_per_mailbox")
     .first<number>("value");
   assert.equal(preserved, 12);
-  assert.equal(await db.prepare("SELECT COUNT(*) AS total FROM settings").first<number>("total"), 6);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS total FROM settings").first<number>("total"), 10);
   db.close();
 });
 
@@ -207,6 +212,10 @@ test("getSettings returns defaults and falls back when rows are missing", async 
     apiKeyRateLimitPerMinute: 120,
     defaultViewWindowHours: 24,
     sessionExpireDays: 7,
+    maxMailboxes: 10000,
+    maxInboundPerMinuteGlobal: 600,
+    maxSendPerMinutePerUser: 100,
+    maxSendPerDayPerUser: 500,
   });
 
   await db

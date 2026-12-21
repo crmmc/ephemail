@@ -96,6 +96,9 @@ export interface MailboxBindingResponse {
 
 export interface MailboxPasswordResponse {
   updated: true;
+  /** 仅重置密码返回：重置会清除密码，未设密码的邮箱不能登录。 */
+  canLogin?: false;
+  /** true 表示未设置密码。 */
   passwordIsDefault: boolean;
 }
 

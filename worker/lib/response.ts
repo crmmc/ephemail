@@ -20,7 +20,14 @@ export function errorResponse(c: Context<AppEnv>, error: ApiError): Response {
   return c.json(errorEnvelope(error.code, error.message), error.status as ContentfulStatusCode);
 }
 
-export async function readJsonBody(request: Request): Promise<unknown> {
+export const JSON_BODY_MAX_BYTES = 64 * 1024;
+
+export async function readJsonBody(request: Request, maxBytes: number = JSON_BODY_MAX_BYTES): Promise<unknown> {
+  // 只看 Content-Length：超限的请求在解析前拒绝，不把正文读进内存。
+  const contentLength = Number(request.headers.get("content-length"));
+  if (contentLength > maxBytes) {
+    throw new ApiError("VALIDATION_ERROR", "请求体过大", 400);
+  }
   try {
     return await request.json();
   } catch {

@@ -9,6 +9,9 @@ export interface VerificationCodeInput {
   html?: string;
 }
 
+// 退化输入（如正文全为 a）会让正则耗时随长度平方增长；验证码不会出现在长邮件尾部，进入正则前先截断
+export const VERIFICATION_CODE_INPUT_LIMIT = 20_000;
+
 const KEYWORD =
   "(?:verification|one[-\\s]?time|two[-\\s]?factor|2fa|security|auth|login|confirm|code|otp|验证码|校验码|驗證碼|確認碼|認證碼|認証コード|인증코드|코드)";
 const SEP_CLASS = "[\\u00A0\\s\\-–—_.·•∙‧'']";
@@ -28,9 +31,9 @@ const LOOSE_BODY_PATTERNS = [
 ];
 
 export function extractVerificationCode(input: VerificationCodeInput = {}): string {
-  const subject = input.subject ?? "";
-  const text = input.text ?? "";
-  const html = input.html ?? "";
+  const subject = (input.subject ?? "").slice(0, VERIFICATION_CODE_INPUT_LIMIT);
+  const text = (input.text ?? "").slice(0, VERIFICATION_CODE_INPUT_LIMIT);
+  const html = (input.html ?? "").slice(0, VERIFICATION_CODE_INPUT_LIMIT);
 
   // 先剔除邮箱地址与 URL，避免转发头/链接里的数字串被关键词规则误判成验证码
   const subjectText = stripNoise(subject);
@@ -78,14 +81,19 @@ function stripNoise(value: string): string {
   return String(value || "")
     .replace(/https?:\/\/\S+/gi, " ")
     .replace(/\bwww\.\S+/gi, " ")
-    .replace(/[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
+    // 起始边界让引擎只在连续串的起点尝试，否则一长串不含 @ 的字符会触发平方级回溯
+    .replace(/(?<![A-Za-z0-9._%+'-])[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
 }
 
+const SCRIPT_BLOCK_OPEN = /<script/gi;
+const SCRIPT_BLOCK_CLOSE = /<\/script>/gi;
+const STYLE_BLOCK_OPEN = /<style/gi;
+const STYLE_BLOCK_CLOSE = /<\/style>/gi;
+
 function stripHtml(html: string): string {
-  return String(html || "")
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
+  return stripBlocks(stripBlocks(String(html || ""), SCRIPT_BLOCK_OPEN, SCRIPT_BLOCK_CLOSE), STYLE_BLOCK_OPEN, STYLE_BLOCK_CLOSE)
+    // 排除 < 让每个起点只扫到下一个 < 或 >；原 [^>]+ 遇到没有 > 的 < 会扫到末尾再逐字回溯
+    .replace(/<[^<>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")
     .replace(/&#(\d+);/g, (_match: string, digits: string) => {
       try {
@@ -97,6 +105,24 @@ function stripHtml(html: string): string {
     .replace(/&[a-z]+;/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+// 原 [\s\S]*? 正则在有起始标签但没有闭合标签时，每个起点都扫到末尾；按 lastIndex 推进只扫一遍
+function stripBlocks(value: string, open: RegExp, close: RegExp): string {
+  let kept = "";
+  let cursor = 0;
+  for (;;) {
+    open.lastIndex = cursor;
+    const openMatch = open.exec(value);
+    if (!openMatch) break;
+    close.lastIndex = openMatch.index + openMatch[0].length;
+    const closeMatch = close.exec(value);
+    if (!closeMatch) break;
+    // 与原正则的 " " 替换一致：块两侧的数字不因剔除而粘连成一个新串
+    kept += `${value.slice(cursor, openMatch.index)} `;
+    cursor = closeMatch.index + closeMatch[0].length;
+  }
+  return kept + value.slice(cursor);
 }
 
 // 日期型数字串（如转发邮件头 Date: 2026-10-29 → 20261029）不能当验证码

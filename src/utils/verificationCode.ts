@@ -2,13 +2,19 @@
  * 前端兜底验证码提取。
  * 后端 verification_code 为空时由邮件详情/列表调用。
  */
+// 退化输入（如正文全为 a）会让正则耗时随长度平方增长；验证码不会出现在长文本尾部，进入正则前先截断
+export const VERIFICATION_CODE_INPUT_LIMIT = 20_000;
+
 export function extractCode(text: string | null | undefined): string {
   if (!text) return "";
 
   // 先剔除 HTML 标签、邮箱地址与 URL，避免其中的数字串被兜底规则误判
   const source = String(text)
-    .replace(/<[^>]*>/g, " ")
-    .replace(/[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ")
+    .slice(0, VERIFICATION_CODE_INPUT_LIMIT)
+    // 排除 < 让每个起点只扫到下一个 < 或 >；原 [^>]* 遇到没有 > 的 < 会扫到末尾再逐字回溯
+    .replace(/<[^<>]*>/g, " ")
+    // 起始边界让引擎只在连续串的起点尝试，否则一长串不含 @ 的字符会触发平方级回溯
+    .replace(/(?<![A-Za-z0-9._%+'-])[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ")
     .replace(/https?:\/\/\S+/gi, " ")
     .replace(/\bwww\.\S+/gi, " ");
 

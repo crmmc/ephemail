@@ -172,7 +172,6 @@ export default function MailboxPage() {
       {pwdOpen && (
         <MailboxPasswordModal
           address={mailbox.address}
-          passwordIsDefault={mailbox.passwordIsDefault}
           onClose={() => setPwdOpen(false)}
         />
       )}

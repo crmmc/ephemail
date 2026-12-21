@@ -29,8 +29,8 @@ export default function ApiKeysPage() {
       ? keysQuery.error.message
       : "还没有 API 密钥";
   const rateNote = isAdmin && settingsQuery.data !== undefined
-    ? `每 Key 限流 ${settingsQuery.data.apiKeyRateLimitPerMinute} 次/分钟，超出返回 429。`
-    : `每 Key 默认限流 ${DEFAULT_SETTINGS.apiKeyRateLimitPerMinute} 次/分钟，超出返回 429。`;
+    ? `每用户限流 ${settingsQuery.data.apiKeyRateLimitPerMinute} 次/分钟（名下所有密钥共享），超出返回 429。`
+    : `每用户默认限流 ${DEFAULT_SETTINGS.apiKeyRateLimitPerMinute} 次/分钟（名下所有密钥共享），超出返回 429。`;
 
   const createKey = async (name: string) => {
     const created = await createMutation.mutateAsync(name);

@@ -229,7 +229,8 @@ const state = {
 };
 
 function uniqueAddress(tag) {
-  return `e2e-${runId}-${tag}@${state.domain}`;
+  // 本地部分不能含 . + -：创建入口会拒绝会被别名归一化改写的地址。
+  return `e2e_${runId}_${tag}@${state.domain}`;
 }
 
 function trackMailbox(id, address, owner) {
@@ -368,7 +369,7 @@ await step("mailbox_create_validation", async () => {
   assert(invalidFormat.results[0].success === false && typeof invalidFormat.results[0].reason === "string", "非法地址应返回失败原因");
 
   const wrongDomain = okData(
-    await http(state.adminJar, "POST", "/api/mailboxes", { json: { addresses: [`bad-${runId}@not-allowed.invalid`] } }),
+    await http(state.adminJar, "POST", "/api/mailboxes", { json: { addresses: [`bad${runId}@not-allowed.invalid`] } }),
     "创建域外地址",
   );
   assertEqual(wrongDomain.createdCount, 0, "域外地址不应创建成功");
@@ -398,7 +399,7 @@ await step("my_mailboxes_list", async () => {
   assert(typeof first.createdAt === "number" && first.createdAt > 0, "createdAt 应为毫秒时间戳");
   assertEqual(first.canLogin, false, "新邮箱默认 canLogin");
   assertEqual(first.forwardTo, null, "新邮箱默认 forwardTo");
-  assertEqual(first.passwordIsDefault, true, "新邮箱默认密码标记");
+  assertEqual(first.passwordIsDefault, true, "新邮箱未设密码标记");
   assertEqual(first.viewWindowHours, null, "新邮箱默认 viewWindowHours");
   assertEqual(first.messageCount, 0, "新邮箱默认 messageCount");
   assertEqual(first.unreadCount, 0, "新邮箱默认 unreadCount");
@@ -468,23 +469,37 @@ await step("mailbox_edit_view_window", async () => {
   );
 });
 
+const mailboxPassword = `e2e-${runId}-mbx`;
+
 await step("mailbox_enable_login", async () => {
   const target = state.mailboxes.find((mailbox) => mailbox.address === state.mailboxAddress);
   const id = requireState(target?.id, "目标邮箱 id");
+  // 未设密码的邮箱不能开启登录
+  expectError(
+    await http(state.adminJar, "PATCH", `/api/mailboxes/${id}`, { json: { canLogin: true } }),
+    400,
+    "PASSWORD_REQUIRED",
+    "未设密码开启登录应被拒绝",
+  );
+  okData(
+    await http(state.adminJar, "POST", `/api/mailboxes/${id}/password`, { json: { password: mailboxPassword } }),
+    "设置邮箱密码",
+  );
   const data = okData(
     await http(state.adminJar, "PATCH", `/api/mailboxes/${id}`, { json: { canLogin: true } }),
     "开启邮箱登录",
   );
   assertEqual(data.canLogin, true, "canLogin 应开启");
+  assertEqual(data.passwordIsDefault, false, "设密后不再是未设密码状态");
 });
 
 await step("mailbox_login", async () => {
   const address = requireState(state.mailboxAddress, "目标邮箱地址");
-  const { data } = await login(state.mailboxJar, address, address, "单邮箱登录");
+  const { data } = await login(state.mailboxJar, address, mailboxPassword, "单邮箱登录");
   assertEqual(data.role, "mailbox", "单邮箱登录角色");
   assertEqual(data.username, address, "单邮箱登录用户名");
   assertEqual(data.mailbox.address, address, "单邮箱登录邮箱地址");
-  assertEqual(data.mailbox.passwordIsDefault, true, "默认密码标记");
+  assertEqual(data.mailbox.passwordIsDefault, false, "已设密码标记");
   assert(typeof data.mailbox.effectiveViewWindowHours === "number", "有效查看窗口应为数字");
   state.staleMailboxCookie = state.mailboxJar.get(SESSION_COOKIE) ?? null;
 });
@@ -532,7 +547,7 @@ await step("mailbox_disable_invalidates_session", async () => {
 
 await step("mailbox_relogin", async () => {
   const address = requireState(state.mailboxAddress, "目标邮箱地址");
-  const { data } = await login(state.mailboxJar, address, address, "单邮箱重新登录");
+  const { data } = await login(state.mailboxJar, address, mailboxPassword, "单邮箱重新登录");
   assertEqual(data.role, "mailbox", "单邮箱重登角色");
   assertEqual(data.mailbox.address, address, "单邮箱重登地址");
 });
@@ -670,8 +685,8 @@ await step("batch_unbind_becomes_unowned", async () => {
   assertEqual(managed.items[0].owner, null, "无主邮箱 owner 应为 null");
   expectError(
     await http(state.adminJar, "GET", `/api/emails?mailbox=${encodeURIComponent(bindMailbox.address)}`),
-    403,
-    "FORBIDDEN",
+    404,
+    "NOT_FOUND",
     "管理员读取无主邮箱邮件",
   );
 });
@@ -683,14 +698,14 @@ await step("cross_user_permission_boundaries", async () => {
 
   expectError(
     await http(state.adminJar, "GET", `/api/emails?mailbox=${encodeURIComponent(userAddress)}`),
-    403,
-    "FORBIDDEN",
+    404,
+    "NOT_FOUND",
     "管理员读取他人邮箱邮件列表",
   );
   expectError(
     await http(state.adminJar, "DELETE", `/api/emails?mailbox=${encodeURIComponent(userAddress)}`),
-    403,
-    "FORBIDDEN",
+    404,
+    "NOT_FOUND",
     "管理员清空他人邮箱邮件",
   );
   expectError(
@@ -713,8 +728,8 @@ await step("cross_user_permission_boundaries", async () => {
 
   expectError(
     await http(state.userJar, "GET", `/api/emails?mailbox=${encodeURIComponent(adminAddress)}`),
-    403,
-    "FORBIDDEN",
+    404,
+    "NOT_FOUND",
     "普通用户读取他人邮箱邮件",
   );
   expectError(await http(state.userJar, "GET", "/api/settings"), 403, "FORBIDDEN", "普通用户访问系统设置");
@@ -858,7 +873,7 @@ await step("v1_create_random", async () => {
 
 await step("v1_create_custom_and_claim", async () => {
   const key = requireApiKey();
-  const localC = `e2e-${runId}-v1c`;
+  const localC = `e2e_${runId}_v1c`;
   const created = okData(
     await http(null, "POST", "/api/v1/mailboxes", {
       bearer: key,
@@ -885,7 +900,7 @@ await step("v1_create_custom_and_claim", async () => {
   assertEqual(repeat.results[0].success, true, "幂等结果应视为成功");
   assertEqual(repeat.results[0].mailboxId, createdId, "幂等结果 mailboxId 应一致");
 
-  const unownedLocal = `e2e-${runId}-unowned`;
+  const unownedLocal = `e2e_${runId}_unowned`;
   const unownedAddress = `${unownedLocal}@${state.domain}`;
   const made = okData(
     await http(state.adminJar, "POST", "/api/mailboxes", { json: { addresses: [unownedAddress] } }),
@@ -901,8 +916,8 @@ await step("v1_create_custom_and_claim", async () => {
   assertEqual(unbound.unbound, 1, "解绑为无主邮箱");
   expectError(
     await http(state.adminJar, "GET", `/api/emails?mailbox=${encodeURIComponent(unownedAddress)}`),
-    403,
-    "FORBIDDEN",
+    404,
+    "NOT_FOUND",
     "管理员读取无主邮箱邮件",
   );
   const claimed = okData(
@@ -1045,20 +1060,20 @@ await step("v1_cannot_touch_other_user_mailbox", async () => {
   const userAddress = requireState(state.userMailboxAddress, "普通用户邮箱地址");
   expectError(
     await http(null, "DELETE", `/api/v1/mailboxes?address=${encodeURIComponent(userAddress)}`, { bearer: key }),
-    403,
-    "FORBIDDEN",
+    404,
+    "NOT_FOUND",
     "管理员 Key 删除他人邮箱",
   );
   expectError(
     await http(null, "GET", `/api/v1/emails?mailbox=${encodeURIComponent(userAddress)}`, { bearer: key }),
-    403,
-    "FORBIDDEN",
+    404,
+    "NOT_FOUND",
     "管理员 Key 读取他人邮箱邮件",
   );
   expectError(
     await http(null, "DELETE", `/api/v1/emails?mailbox=${encodeURIComponent(userAddress)}`, { bearer: key }),
-    403,
-    "FORBIDDEN",
+    404,
+    "NOT_FOUND",
     "管理员 Key 清空他人邮箱邮件",
   );
 });

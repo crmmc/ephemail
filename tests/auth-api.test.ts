@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { hashPassword } from "../worker/lib/crypto.ts";
 import { signSessionToken } from "../worker/lib/jwt.ts";
+import { authenticateMailbox, authenticateUser } from "../worker/routes/auth.ts";
 import { SESSION_COOKIE_NAME, createTestApp, createTestEnv, jsonRequest, type TestApp, type TestEnv } from "./harness/app.ts";
 import { applyInitSql } from "./harness/d1.ts";
 
@@ -112,40 +113,91 @@ test("user login, session, logout, and credential or input errors follow the con
   assert.deepEqual(await sessionData(app), { authenticated: false });
 });
 
-test("mailbox login enforces can_login, default or hashed password, and effective view window", async () => {
+test("mailbox login requires a password, enforces can_login, and resolves the effective view window", async () => {
   const env = await setupEnv();
-  await seedMailbox(env, "default@example.com", { canLogin: true });
-  await seedMailbox(env, "custom@example.com", { canLogin: true, password: "custom-pass-1" });
-  await seedMailbox(env, "locked@example.com", { canLogin: false });
-  await seedMailbox(env, "override@example.com", { canLogin: true, viewWindowHours: 48 });
-  await seedMailbox(env, "unlimited@example.com", { canLogin: true, viewWindowHours: 0 });
+  const password = "custom-pass-1";
+  await seedMailbox(env, "nopass@example.com", { canLogin: true });
+  await seedMailbox(env, "custom@example.com", { canLogin: true, password });
+  await seedMailbox(env, "locked@example.com", { canLogin: false, password });
+  await seedMailbox(env, "override@example.com", { canLogin: true, password, viewWindowHours: 48 });
+  await seedMailbox(env, "unlimited@example.com", { canLogin: true, password, viewWindowHours: 0 });
+  // 未设密码的邮箱即使 can_login = 1 也不能登录，地址不再等于口令。
+  const noPassword = await login(createTestApp(env), "nopass@example.com", "nopass@example.com");
+  assert.deepEqual([noPassword.status, noPassword.body], [401, { ok: false, error: { code: "INVALID_CREDENTIALS", message: "账号或密码错误" } }]);
   const app = createTestApp(env);
-  const defaultData = await loginData(app, " DEFAULT@Example.com ", "default@example.com");
-  assert.deepEqual(defaultData, {
-    role: "mailbox", username: "default@example.com",
-    mailbox: { address: "default@example.com", effectiveViewWindowHours: 24, passwordIsDefault: true },
-    defaultViewWindowHours: 24,
-  });
-  assert.deepEqual(await sessionData(app), { authenticated: true, ...defaultData });
-  const mailboxLogout = await jsonRequest(app, "/api/logout", { method: "POST" });
-  assert.deepEqual([mailboxLogout.status, mailboxLogout.body], [200, { ok: true, data: { loggedOut: true } }]);
-  assert.equal(app.cookies.get(SESSION_COOKIE_NAME), undefined);
-  assert.equal((await login(createTestApp(env), "custom@example.com", "custom@example.com")).status, 401);
-  assert.deepEqual(await loginData(createTestApp(env), "custom@example.com", "custom-pass-1"), {
+  const customData = await loginData(app, " Custom@Example.com ", password);
+  assert.deepEqual(customData, {
     role: "mailbox", username: "custom@example.com",
     mailbox: { address: "custom@example.com", effectiveViewWindowHours: 24, passwordIsDefault: false },
     defaultViewWindowHours: 24,
   });
-  assert.equal((await login(createTestApp(env), "locked@example.com", "locked@example.com")).status, 401);
+  assert.deepEqual(await sessionData(app), { authenticated: true, ...customData });
+  const mailboxLogout = await jsonRequest(app, "/api/logout", { method: "POST" });
+  assert.deepEqual([mailboxLogout.status, mailboxLogout.body], [200, { ok: true, data: { loggedOut: true } }]);
+  assert.equal(app.cookies.get(SESSION_COOKIE_NAME), undefined);
+  assert.equal((await login(createTestApp(env), "custom@example.com", "custom@example.com")).status, 401);
+  assert.equal((await login(createTestApp(env), "locked@example.com", password)).status, 401);
   assert.equal((await login(createTestApp(env), "nobody@example.com", "nobody@example.com")).status, 401);
   const effectiveWindow = async (address: string): Promise<unknown> => {
-    const data = await loginData(createTestApp(env), address, address);
+    const data = await loginData(createTestApp(env), address, password);
     return (data.mailbox as { effectiveViewWindowHours: number }).effectiveViewWindowHours;
   };
   assert.equal(await effectiveWindow("override@example.com"), 48);
   assert.equal(await effectiveWindow("unlimited@example.com"), 0);
   await env.TEMP_MAIL_DB.prepare("UPDATE settings SET value = ? WHERE key = ?").bind(0, "default_view_window_hours").run();
-  assert.equal(await effectiveWindow("default@example.com"), 0);
+  assert.equal(await effectiveWindow("custom@example.com"), 0);
+});
+
+test("login verifies exactly one password hash whether or not the account can log in", async () => {
+  const env = await setupEnv();
+  const password = "custom-pass-1";
+  const aliceId = await seedUser(env, "alice", password);
+  const customId = await seedMailbox(env, "custom@example.com", { canLogin: true, password });
+  await seedMailbox(env, "locked@example.com", { canLogin: false, password });
+  await seedMailbox(env, "nopass@example.com", { canLogin: true });
+  const db = env.TEMP_MAIL_DB;
+  // 账号不存在、密码错误、邮箱不存在、未开启登录、未设密码：每一种都恰好执行一次哈希校验再返回 null。
+  const cases = [
+    ["user", "nobody", "whatever"], ["user", "alice", "wrong-pass"],
+    ["mailbox", "missing@example.com", password], ["mailbox", "locked@example.com", password],
+    ["mailbox", "nopass@example.com", "nopass@example.com"], ["mailbox", "custom@example.com", "wrong-pass"],
+  ] as const;
+  for (const [kind, username, attempt] of cases) {
+    let verified = 0;
+    const verify = async () => {
+      verified += 1;
+      return false;
+    };
+    const session = kind === "user"
+      ? await authenticateUser(db, username, attempt, verify)
+      : await authenticateMailbox(db, username, attempt, verify);
+    assert.deepEqual([session, verified], [null, 1], `${kind} ${username}`);
+  }
+  let accepted = 0;
+  const acceptCorrect = async (attempt: string, stored: string) => {
+    accepted += 1;
+    return attempt === password && stored.startsWith("pbkdf2:sha256:");
+  };
+  const userSession = await authenticateUser(db, "alice", password, acceptCorrect);
+  const mailboxSession = await authenticateMailbox(db, "custom@example.com", password, acceptCorrect);
+  assert.deepEqual([userSession, mailboxSession, accepted], [
+    { role: "user", userId: aliceId, username: "alice", canSend: false, mailboxLimit: 10, authVersion: 0 },
+    { role: "mailbox", mailboxId: customId, mailboxAddress: "custom@example.com", authVersion: 0, viewWindowHours: null, passwordIsDefault: false },
+    2,
+  ]);
+  // 默认校验器对占位哈希真的跑一次 PBKDF2（而不是因格式不合法直接返回），否则抹平时序的目的落空。
+  const originalDeriveBits = crypto.subtle.deriveBits.bind(crypto.subtle);
+  let derived = 0;
+  crypto.subtle.deriveBits = async (...args: Parameters<typeof crypto.subtle.deriveBits>) => {
+    derived += 1;
+    return originalDeriveBits(...args);
+  };
+  try {
+    assert.equal((await login(createTestApp(env), "nobody", "whatever")).status, 401);
+  } finally {
+    crypto.subtle.deriveBits = originalDeriveBits;
+  }
+  assert.equal(derived, 1);
 });
 
 test("session expiry follows token exp, login reads session_expire_days, and existing tokens stay valid", async () => {
@@ -173,8 +225,9 @@ test("session expiry follows token exp, login reads session_expire_days, and exi
 
 test("auth_version changes, login disablement, and deletions invalidate existing sessions", async () => {
   const env = await setupEnv();
+  const mailboxPassword = "box-ssqj-vht-181";
   const userId = await seedUser(env, "alice", "alice-pass-1");
-  const mailboxId = await seedMailbox(env, "box@example.com", { canLogin: true });
+  const mailboxId = await seedMailbox(env, "box@example.com", { canLogin: true, password: mailboxPassword });
   const userApp = createTestApp(env);
   assert.equal((await login(userApp, "alice", "alice-pass-1")).status, 200);
   await env.TEMP_MAIL_DB.prepare("UPDATE users SET auth_version = auth_version + 1 WHERE id = ?").bind(userId).run();
@@ -185,7 +238,7 @@ test("auth_version changes, login disablement, and deletions invalidate existing
   await env.TEMP_MAIL_DB.prepare("DELETE FROM users WHERE id = ?").bind(userId).run();
   assert.deepEqual(await sessionData(secondUserApp), { authenticated: false });
   const mailboxApp = createTestApp(env);
-  assert.equal((await login(mailboxApp, "box@example.com", "box@example.com")).status, 200);
+  assert.equal((await login(mailboxApp, "box@example.com", mailboxPassword)).status, 200);
   const oldMailboxToken = mailboxApp.cookies.get(SESSION_COOKIE_NAME);
   assert.ok(oldMailboxToken);
   await env.TEMP_MAIL_DB.prepare("UPDATE mailboxes SET can_login = 0, auth_version = auth_version + 1 WHERE id = ?").bind(mailboxId).run();
@@ -195,21 +248,22 @@ test("auth_version changes, login disablement, and deletions invalidate existing
   replayedApp.cookies.set(SESSION_COOKIE_NAME, oldMailboxToken);
   assert.deepEqual(await sessionData(replayedApp), { authenticated: false });
   const freshMailboxApp = createTestApp(env);
-  assert.equal((await login(freshMailboxApp, "box@example.com", "box@example.com")).status, 200);
+  assert.equal((await login(freshMailboxApp, "box@example.com", mailboxPassword)).status, 200);
   await env.TEMP_MAIL_DB.prepare("DELETE FROM mailboxes WHERE id = ?").bind(mailboxId).run();
   assert.deepEqual(await sessionData(freshMailboxApp), { authenticated: false });
 });
 
 test("mailbox password change reissues a session, revokes old tokens, and enforces roles and input", async () => {
   const env = await setupEnv();
-  const mailboxId = await seedMailbox(env, "box@example.com", { canLogin: true });
+  const mailboxPassword = "box-ssqj-vht-181";
+  const mailboxId = await seedMailbox(env, "box@example.com", { canLogin: true, password: mailboxPassword });
   await seedUser(env, "alice", "alice-pass-1");
   await seedUser(env, "admin", "admin-pass-1", "admin");
   const app = createTestApp(env);
-  assert.equal((await login(app, "box@example.com", "box@example.com")).status, 200);
+  assert.equal((await login(app, "box@example.com", mailboxPassword)).status, 200);
   const oldToken = app.cookies.get(SESSION_COOKIE_NAME);
   assert.ok(oldToken);
-  const changed = await jsonRequest(app, "/api/mailbox/password", { method: "POST", json: { currentPassword: "box@example.com", newPassword: "test-mailbox-pass-7" } });
+  const changed = await jsonRequest(app, "/api/mailbox/password", { method: "POST", json: { currentPassword: mailboxPassword, newPassword: "test-mailbox-pass-7" } });
   assert.equal(changed.status, 200);
   assert.deepEqual(changed.body, { ok: true, data: { updated: true, session: { authenticated: true, role: "mailbox", username: "box@example.com", mailbox: { address: "box@example.com", effectiveViewWindowHours: 24, passwordIsDefault: false }, defaultViewWindowHours: 24 } } });
   const newToken = app.cookies.get(SESSION_COOKIE_NAME);
@@ -226,6 +280,7 @@ test("mailbox password change reissues a session, revokes old tokens, and enforc
   assert.equal(replayed.status, 401);
   assert.equal(replayed.body.ok ? "" : replayed.body.error.code, "UNAUTHORIZED");
   assert.ok(replayed.headers.getSetCookie().join(";").includes("Max-Age=0"));
+  assert.equal((await login(createTestApp(env), "box@example.com", mailboxPassword)).status, 401);
   assert.equal((await login(createTestApp(env), "box@example.com", "box@example.com")).status, 401);
   const nextApp = createTestApp(env);
   assert.equal((await login(nextApp, "box@example.com", "test-mailbox-pass-7")).status, 200);
@@ -235,6 +290,13 @@ test("mailbox password change reissues a session, revokes old tokens, and enforc
   assert.deepEqual([shortNew.status, shortNew.body.ok ? "" : shortNew.body.error.code], [400, "VALIDATION_ERROR"]);
   const anonymous = await jsonRequest(createTestApp(env), "/api/mailbox/password", { method: "POST", json: { currentPassword: "x", newPassword: "test-mailbox-pass-7" } });
   assert.deepEqual([anonymous.status, anonymous.body], [401, { ok: false, error: { code: "UNAUTHORIZED", message: "未登录或会话已失效" } }]);
+  // 升级前遗留的「无密码但已登录」会话：地址不能再当作当前密码。
+  const legacyId = await seedMailbox(env, "legacy@example.com", { canLogin: true });
+  const legacyApp = createTestApp(env);
+  legacyApp.cookies.set(SESSION_COOKIE_NAME, await signSessionToken(env.JWT_TOKEN, { sub: String(legacyId), role: "mailbox", username: "legacy@example.com", mailboxId: legacyId, mailboxAddress: "legacy@example.com", av: 0 }, { expireDays: 1 }));
+  const legacyChanged = await jsonRequest(legacyApp, "/api/mailbox/password", { method: "POST", json: { currentPassword: "legacy@example.com", newPassword: "test-mailbox-pass-7" } });
+  assert.deepEqual([legacyChanged.status, legacyChanged.body.ok ? "" : legacyChanged.body.error.code], [401, "INVALID_CREDENTIALS"]);
+  assert.equal(await env.TEMP_MAIL_DB.prepare("SELECT password_hash FROM mailboxes WHERE id = ?").bind(legacyId).first("password_hash"), null);
   for (const [username, password] of [["alice", "alice-pass-1"], ["admin", "admin-pass-1"]] as const) {
     const userApp = createTestApp(env);
     assert.equal((await login(userApp, username, password)).status, 200);

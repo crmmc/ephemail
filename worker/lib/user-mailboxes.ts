@@ -1,4 +1,5 @@
 import { ApiError } from "./errors.ts";
+import { revokeMailboxAccessStatements } from "./mailbox-admin.ts";
 import { isValidEmail, normalizeEmail } from "./validation.ts";
 
 export interface AssignMailboxResult {
@@ -112,9 +113,14 @@ export async function unbindMailboxFromUser(
     .bind(mailboxId)
     .first<{ id: number }>();
   if (mailbox === null) throw new ApiError("NOT_FOUND", "邮箱不存在", 404);
-  const result = await db
-    .prepare("DELETE FROM user_mailboxes WHERE user_id = ? AND mailbox_id = ?")
+  // batch 是原子的，撤销不能等 DELETE 结果再决定：绑定不存在就先返回，不碰邮箱凭据。
+  const binding = await db
+    .prepare("SELECT mailbox_id FROM user_mailboxes WHERE user_id = ? AND mailbox_id = ?")
     .bind(userId, mailboxId)
-    .run();
-  if (result.meta.changes === 0) throw new ApiError("NOT_FOUND", "该邮箱未绑定此用户", 404);
+    .first<{ mailbox_id: number }>();
+  if (binding === null) throw new ApiError("NOT_FOUND", "该邮箱未绑定此用户", 404);
+  await db.batch([
+    db.prepare("DELETE FROM user_mailboxes WHERE user_id = ? AND mailbox_id = ?").bind(userId, mailboxId),
+    ...revokeMailboxAccessStatements(db, [mailboxId]),
+  ]);
 }

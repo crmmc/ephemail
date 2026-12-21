@@ -17,10 +17,17 @@ const RECEIVE_FIELDS: FieldDef[] = [
   { key: "maxMessagesPerMailbox", label: "单邮箱最多邮件数", unit: "封", hint: "邮箱达到该数量后拒收新邮件，删除或清空邮件后释放额度", min: 1 },
   { key: "maxMessageSizeKb", label: "单封邮件最大大小", unit: "KB", hint: "超过该大小直接拒收；不占 R2 存储", min: 1 },
   { key: "maxInboundPerMinute", label: "单邮箱每分钟最多收信", unit: "封 / 分钟", hint: "超出频率的邮件直接拒收", min: 1 },
+  { key: "maxMailboxes", label: "全站邮箱总数上限", unit: "个", hint: "达到上限后寄给新地址的邮件被拒收且不建箱，已存在的邮箱照常收信", min: 1 },
+  { key: "maxInboundPerMinuteGlobal", label: "全站每分钟最多收信", unit: "封 / 分钟", hint: "全站所有邮箱合计，超出后该分钟内剩余的邮件直接拒收", min: 1 },
+];
+
+const SEND_FIELDS: FieldDef[] = [
+  { key: "maxSendPerMinutePerUser", label: "每用户每分钟发信", unit: "封 / 分钟", hint: "只约束普通用户，管理员不受限；批量发信按整批封数预扣，渠道失败的封数退还", min: 1 },
+  { key: "maxSendPerDayPerUser", label: "每用户每日发信", unit: "封 / 天", hint: "按自然日（UTC）计算；删除发件记录不退还额度", min: 1 },
 ];
 
 const OTHER_FIELDS: FieldDef[] = [
-  { key: "apiKeyRateLimitPerMinute", label: "API Key 调用限流", unit: "次 / 分钟", hint: "每个 API Key 每分钟最多请求次数，超出返回 429", min: 1 },
+  { key: "apiKeyRateLimitPerMinute", label: "API Key 调用限流", unit: "次 / 分钟", hint: "每个用户每分钟最多请求次数，名下所有 API Key 共享，超出返回 429", min: 1 },
   { key: "sessionExpireDays", label: "登录会话有效期", unit: "天", hint: "管理员与普通用户登录 Cookie 的有效期", min: 1 },
 ];
 
@@ -28,7 +35,7 @@ const WINDOW_FIELDS: FieldDef[] = [
   { key: "defaultViewWindowHours", label: "默认邮箱登录查看窗口", unit: "小时", hint: "邮箱用户（单邮箱登录）可查看最近多少小时内的邮件；0 表示不限制；单个邮箱可在邮箱编辑中覆盖", min: 0 },
 ];
 
-const ALL_FIELDS: FieldDef[] = [...RECEIVE_FIELDS, ...OTHER_FIELDS, ...WINDOW_FIELDS];
+const ALL_FIELDS: FieldDef[] = [...RECEIVE_FIELDS, ...SEND_FIELDS, ...OTHER_FIELDS, ...WINDOW_FIELDS];
 const REPO_URL = "https://github.com/crmmc/ephemail";
 
 export default function SettingsPage() {
@@ -147,6 +154,10 @@ export default function SettingsPage() {
         <section className="panel-box settings-card">
           <div className="settings-card-head">API 与会话</div>
           {renderFields(OTHER_FIELDS)}
+        </section>
+        <section className="panel-box settings-card settings-card-wide">
+          <div className="settings-card-head">发信限制</div>
+          {renderFields(SEND_FIELDS)}
         </section>
         <section className="panel-box settings-card settings-card-wide">
           <div className="settings-card-head">查看窗口</div>

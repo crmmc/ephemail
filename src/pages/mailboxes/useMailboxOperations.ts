@@ -43,6 +43,8 @@ export function useMailboxOperations({
 }: OperationsParams) {
   const [forwardTarget, setForwardTarget] = useState<ForwardDialogTarget | null>(null);
   const [passwordTarget, setPasswordTarget] = useState<ManagedMailbox | null>(null);
+  // 批量放行前还需设密的邮箱；非 null 表示处于「设密完成后放行」流程，空数组表示设密已完成待放行。
+  const [allowQueue, setAllowQueue] = useState<ManagedMailbox[] | null>(null);
   const [resetTarget, setResetTarget] = useState<ManagedMailbox | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ManagedMailbox | null>(null);
   const [editTarget, setEditTarget] = useState<ManagedMailbox | null>(null);
@@ -56,16 +58,7 @@ export function useMailboxOperations({
   const deleteMutation = useDeleteMailbox();
   const bindingMutation = useUpdateMailboxBinding();
 
-  const runBatch = async (action: MailboxBatchAction, extra: { forwardTo?: string } = {}) => {
-    if (selectedMailboxes.length === 0) return;
-    if ((action === "favorite" || action === "unfavorite") && !allSelectedOwned) {
-      showToast("仅可收藏当前用户名下的邮箱");
-      return;
-    }
-    if (action === "unbind" && !selectedHasOwner) {
-      showToast("所选邮箱均为无主邮箱，无需解绑");
-      return;
-    }
+  const executeBatch = async (action: MailboxBatchAction, extra: { forwardTo?: string } = {}) => {
     try {
       const result = await batchMutation.mutateAsync({
         ids: selectedMailboxes.map((item) => item.id),
@@ -80,6 +73,30 @@ export function useMailboxOperations({
     } catch (err) {
       showToast(errorMessage(err, "操作失败"));
     }
+  };
+
+  const runBatch = async (action: MailboxBatchAction, extra: { forwardTo?: string } = {}) => {
+    if (selectedMailboxes.length === 0) return;
+    if ((action === "favorite" || action === "unfavorite") && !allSelectedOwned) {
+      showToast("仅可收藏当前用户名下的邮箱");
+      return;
+    }
+    if (action === "unbind" && !selectedHasOwner) {
+      showToast("所选邮箱均为无主邮箱，无需解绑");
+      return;
+    }
+    if (action === "allow") {
+      // 后端对未设密码的邮箱整体拒绝放行：先逐个引导设密，全部设完再提交。
+      const withoutPassword = selectedMailboxes.filter((item) => item.passwordIsDefault);
+      if (withoutPassword.length > 0) {
+        const [first, ...rest] = withoutPassword;
+        if (first === undefined) return;
+        setAllowQueue(rest);
+        setPasswordTarget(first);
+        return;
+      }
+    }
+    await executeBatch(action, extra);
   };
 
   const startBind = (target: User) => {
@@ -153,11 +170,26 @@ export function useMailboxOperations({
     if (passwordTarget === null) return;
     try {
       await passwordMutation.mutateAsync({ id: passwordTarget.id, password });
-      setPasswordTarget(null);
       showToast("密码已修改");
+      const [next, ...rest] = allowQueue ?? [];
+      if (next !== undefined) {
+        setAllowQueue(rest);
+        setPasswordTarget(next);
+        return;
+      }
+      setPasswordTarget(null);
+      if (allowQueue === null) return;
+      setAllowQueue(null);
+      await executeBatch("allow");
     } catch (err) {
       showToast(errorMessage(err, "密码修改失败"));
     }
+  };
+
+  // 取消改密弹窗：同时放弃「设密后放行」流程，不提交任何放行请求。
+  const closePassword = () => {
+    setPasswordTarget(null);
+    setAllowQueue(null);
   };
 
   const handleReset = async (target: ManagedMailbox) => {
@@ -215,6 +247,7 @@ export function useMailboxOperations({
     passwordTarget,
     setPasswordTarget,
     savePassword,
+    closePassword,
     resetTarget,
     setResetTarget,
     handleReset,

@@ -87,7 +87,7 @@ export default function GenerateOptions({
             className="input"
             value={customLocal}
             onChange={(event) => onCustomLocalChange(event.target.value)}
-            placeholder="字母 / 数字 / . _ -"
+            placeholder="字母 / 数字 / _"
           />
         </div>
       )}

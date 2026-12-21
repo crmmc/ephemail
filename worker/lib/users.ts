@@ -1,5 +1,6 @@
 import { hashPassword } from "./crypto.ts";
 import { ApiError } from "./errors.ts";
+import { revokeMailboxAccessStatements } from "./mailbox-admin.ts";
 import type { CreateUserInput, UpdateUserPatch, UsersListQuery } from "./users-input.ts";
 import { ValidationError } from "./validation.ts";
 
@@ -195,11 +196,11 @@ export async function updateUser(
     params.push(patch.canSend ? 1 : 0);
   }
   if (sets.length > 0) {
+    const update = db.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...params, userId);
     try {
-      await db
-        .prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`)
-        .bind(...params, userId)
-        .run();
+      // API Key 没有版本号可校验：改密后旧会话靠 auth_version 失效，Key 只能同批删除。
+      if (patch.password === undefined) await update.run();
+      else await db.batch([update, db.prepare("DELETE FROM api_keys WHERE user_id = ?").bind(userId)]);
     } catch (error) {
       if (isUniqueConstraintError(error)) throw new ApiError("CONFLICT", "用户名已存在", 409);
       throw error;
@@ -217,9 +218,15 @@ export async function deleteUser(db: D1Database, userId: number): Promise<void> 
     .first<{ id: number; role: string }>();
   if (existing === null) throw new ApiError("NOT_FOUND", "用户不存在", 404);
   if (existing.role === "admin") throw new ApiError("FORBIDDEN", "管理员账号不可删除", 403);
+  const { results } = await db
+    .prepare("SELECT mailbox_id FROM user_mailboxes WHERE user_id = ?")
+    .bind(userId)
+    .all<{ mailbox_id: number }>();
   await db.batch([
     db.prepare("DELETE FROM api_keys WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM user_mailboxes WHERE user_id = ?").bind(userId),
+    // 删除用户即移除归属：与解绑同一批撤销名下邮箱的密码、会话与转发。
+    ...revokeMailboxAccessStatements(db, results.map((row) => row.mailbox_id)),
     db.prepare("UPDATE sent_emails SET user_id = NULL WHERE user_id = ?").bind(userId),
     db.prepare("DELETE FROM users WHERE id = ?").bind(userId),
   ]);

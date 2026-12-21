@@ -121,7 +121,7 @@ export default function MailboxesPage() {
         remove={page.deleteTarget}
         onCloseForward={() => page.setForwardTarget(null)}
         onSaveForward={(target) => { void page.saveForward(target); }}
-        onClosePassword={() => page.setPasswordTarget(null)}
+        onClosePassword={page.closePassword}
         onSavePassword={(password) => { void page.savePassword(password); }}
         onCloseReset={() => page.setResetTarget(null)}
         onConfirmReset={() => {

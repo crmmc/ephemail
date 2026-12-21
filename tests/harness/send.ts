@@ -1,5 +1,5 @@
 import type { TestEnv } from "./app.ts";
-import { seedMailbox, seedUser, setupMailboxEnv } from "./mailboxes.ts";
+import { TEST_MAILBOX_PASSWORD, seedMailbox, seedUser, setupMailboxEnv } from "./mailboxes.ts";
 
 export interface FetchCall {
   url: string;
@@ -70,7 +70,7 @@ export async function setupSending(overrides: Partial<TestEnv> = {}): Promise<Se
   const aliceId = await seedUser(env, "alice");
   await env.TEMP_MAIL_DB.prepare("UPDATE users SET can_send = 1 WHERE id = ?").bind(aliceId).run();
   const bobId = await seedUser(env, "bob");
-  const aliceMailboxId = await seedMailbox(env, "alice@example.com", { ownerId: aliceId, canLogin: true });
+  const aliceMailboxId = await seedMailbox(env, "alice@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
   const bobMailboxId = await seedMailbox(env, "bob@example.com", { ownerId: bobId });
   const adminMailboxId = await seedMailbox(env, "admin@example.com", { ownerId: adminId });
   return { env, adminId, aliceId, bobId, aliceMailboxId, bobMailboxId, adminMailboxId };

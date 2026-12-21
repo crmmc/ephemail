@@ -1,6 +1,7 @@
 import { ValidationError, normalizeEmail, parseIdParam, parseIntParam, validateEmail, validatePassword } from "./validation.ts";
 
 export const MAX_CLAIM_ADDRESSES = 50;
+export const MAX_BATCH_IDS = 200;
 export const DEFAULT_PAGE_LIMIT = 50;
 export const MAX_PAGE_LIMIT = 200;
 
@@ -211,6 +212,9 @@ export function parseMailboxBatchBody(body: unknown): MailboxBatchInput {
     if (seenIds.has(item)) continue;
     seenIds.add(item);
     uniqueIds.push(item);
+  }
+  if (uniqueIds.length > MAX_BATCH_IDS) {
+    throw new ValidationError(`单次最多操作 ${MAX_BATCH_IDS} 个邮箱`);
   }
   if (typeof action !== "string" || !(BATCH_ACTIONS as readonly string[]).includes(action)) {
     throw new ValidationError("不支持的批量操作");
