@@ -8,13 +8,14 @@
 |:---|:---|
 | Base URL | `https://<你的部署域名>`（本地开发为 `http://localhost:5173`） |
 | 认证 | 请求头任选其一：`Authorization: Bearer <API_KEY>` 或 `X-API-Key: <API_KEY>` |
-| API Key | 在管理界面「API 密钥」创建，格式以 `fm_` 开头；完整密钥仅在创建时展示一次 |
+| API Key | 在管理界面「API 密钥」创建，格式以 `fm_` 开头；完整密钥仅在创建时展示一次；每个用户最多 10 个 |
 | 权限范围 | Key 以创建者用户身份访问，只能操作绑定到该用户的邮箱；管理员 Key 同样没有管理接口 |
-| 限流 | 每个 Key 默认 120 次/分钟（管理员可在「系统设置」调整）；超限返回 429 并带 `Retry-After` 响应头 |
+| 限流 | 按用户计，默认 120 次/分钟（管理员可在「系统设置」调整），名下所有 Key 共享；超限返回 429 并带 `Retry-After` 响应头 |
+| 请求体 | 默认上限 64KB，超出返回 `400 VALIDATION_ERROR` |
 
 - `/api/v1/*` 只接受 API Key，不接受 Cookie 会话。
 - 缺少、无效或已吊销的 Key 返回 `401 UNAUTHORIZED`。
-- 访问未绑定邮箱或邮件返回 `403 FORBIDDEN`；邮箱、邮件或原始 EML 不存在返回 `404 NOT_FOUND`。
+- 访问未绑定到当前用户的邮箱或邮件，与邮箱、邮件、原始 EML 不存在，统一返回 `404 NOT_FOUND`，响应体相同，不泄露资源是否存在。
 
 ## 响应格式
 
@@ -43,8 +44,7 @@
 |:---|:---|:---|
 | 400 | `VALIDATION_ERROR` | 参数缺失、格式错误、越界、存在未知字段或请求体不是合法 JSON |
 | 401 | `UNAUTHORIZED` | 未提供有效 API Key，或 Key 无效/已吊销 |
-| 403 | `FORBIDDEN` | Key 所属用户无权访问目标邮箱或邮件 |
-| 404 | `NOT_FOUND` | 邮箱、邮件、原始 EML 或接口不存在 |
+| 404 | `NOT_FOUND` | 邮箱、邮件、原始 EML 或接口不存在，或 Key 所属用户无权访问目标邮箱或邮件 |
 | 429 | `RATE_LIMITED` | 超过每分钟限流；响应头包含 `Retry-After`（秒） |
 | 500 | `INTERNAL_ERROR` | 服务器内部错误 |
 
@@ -90,7 +90,7 @@
 | `isFavorite` | boolean | 是否收藏 |
 | `canLogin` | boolean | 是否允许单邮箱登录 |
 | `forwardTo` | string \| null | 邮箱级转发目标 |
-| `passwordIsDefault` | boolean | 是否未设置密码（默认密码等于邮箱地址） |
+| `passwordIsDefault` | boolean | 是否未设置密码；未设置密码的邮箱不能登录 |
 | `viewWindowHours` | integer \| null | 单邮箱查看窗口小时数；`null` 表示跟随系统默认 |
 | `messageCount` | integer | 邮件数量计数 |
 | `unreadCount` | integer | 未读数量计数 |
@@ -101,13 +101,13 @@
 
 | 字段 | 类型 | 说明 |
 |:---|:---|:---|
-| `address` | string | 归一化后的邮箱地址 |
+| `address` | string | 邮箱地址（已转小写） |
 | `success` | boolean | 是否成功（`status` 不为 `failed` 时为 `true`） |
 | `status` | string | `created`、`claimed`、`exists`、`failed` |
 | `mailboxId` | integer（可选） | 成功时返回邮箱 ID |
 | `error` | string（可选） | 失败原因 |
 
-`status` 说明：`created` 新建并绑定；`claimed` 认领已有无主邮箱并绑定（占配额）；`exists` 已属于当前用户（幂等成功）；`failed` 失败，例如「邮箱已属于其他用户」「邮箱数量已达上限」。
+`status` 说明：`created` 新建并绑定；`claimed` 认领已有无主邮箱并绑定（仅管理员 Key；普通用户的 Key 提交已存在的无主地址时该项为 `failed`，原因「邮箱已存在且无主，请联系管理员分配」）；`exists` 已属于当前用户（幂等成功）；`failed` 失败，例如「邮箱已属于其他用户」「邮箱数量已达上限」。
 
 ## 接口
 
@@ -132,7 +132,7 @@
 
 ### POST /api/v1/mailboxes
 
-批量创建或认领邮箱。单次最多 50 个；普通用户受 `mailbox_limit` 配额限制，管理员不限制。请求体必须是 JSON 对象，不能包含未知字段。
+批量创建邮箱（管理员 Key 也可以认领无主邮箱）。单次最多 50 个；普通用户受自己的邮箱配额限制，管理员不限制。请求体必须是 JSON 对象，不能包含未知字段。
 
 **请求体（`mode: "random"`）**
 
@@ -148,7 +148,7 @@
 | 字段 | 类型 | 必填 | 约束 | 默认值 |
 |:---|:---|:---|:---|:---|
 | `mode` | string | 是 | 固定为 `custom` | — |
-| `locals` | string[] | 是 | 1 到 50 个合法邮箱前缀 | — |
+| `locals` | string[] | 是 | 1 到 50 个合法邮箱前缀，本地部分不能包含 `.` `+` `-` | — |
 | `domain` | string | 否 | 必须在可用域名列表中 | 第一个可用域名 |
 
 ```json
@@ -163,7 +163,7 @@
 | `createdCount` | integer | 成功项数（`created`、`claimed`、`exists` 均计入） |
 | `failedCount` | integer | 失败项数（`status: "failed"`） |
 
-单项失败不影响整体请求，仍返回 HTTP 200，并在对应项标记 `success: false`。
+单项失败不影响整体请求，仍返回 HTTP 200，并在对应项标记 `success: false`。例如自定义模式下含 `.` `+` `-` 的前缀，或提交了已属于其他用户的邮箱，都是该项 `status: "failed"`；无主的邮箱只有管理员 Key 能认领，其他 Key 提交时同样记为失败。
 
 ```json
 {
@@ -180,7 +180,7 @@
 }
 ```
 
-**错误**：`400 VALIDATION_ERROR`（请求体格式、未知字段、枚举、数值越界、非法前缀、域名不允许或未配置域名等）。
+**错误**：`400 VALIDATION_ERROR`（请求体格式、未知字段、枚举、数值越界、前缀不是合法的邮箱地址、域名不允许或未配置域名等）。
 
 ---
 
@@ -223,7 +223,7 @@
 
 ### DELETE /api/v1/mailboxes?address=
 
-删除当前用户绑定的指定邮箱，同时删除该邮箱下的全部邮件与对应 R2 原始 EML 对象。
+删除当前用户绑定的指定邮箱，同时删除该邮箱下的全部邮件、发件记录与对应 R2 原始 EML 对象。
 
 **查询参数**
 
@@ -237,7 +237,7 @@
 { "ok": true, "data": { "deleted": true } }
 ```
 
-**错误**：`400 VALIDATION_ERROR`（`address` 缺失或格式错误）；`403 FORBIDDEN`（邮箱未绑定到当前用户，包括无主邮箱）；`404 NOT_FOUND`（邮箱不存在）。
+**错误**：`400 VALIDATION_ERROR`（`address` 缺失或格式错误）；`404 NOT_FOUND`（邮箱不存在，或未绑定到当前用户，包括无主邮箱）。
 
 ---
 
@@ -286,11 +286,11 @@
 }
 ```
 
-**错误**：`400 VALIDATION_ERROR`（参数缺失、非法整数或越界）；`403 FORBIDDEN`；`404 NOT_FOUND`。
+**错误**：`400 VALIDATION_ERROR`（参数缺失、非法整数或越界）；`404 NOT_FOUND`。
 
 ### GET /api/v1/wait
 
-长轮询等待新邮件。调用时若已有 `id > after_id` 的邮件则立即返回；否则每秒查询一次，直到有新邮件或超时。
+长轮询等待新邮件。调用时若已有 `id > after_id` 的邮件则立即返回；否则每 2 秒查询一次，直到有新邮件或超时。
 
 **查询参数**
 
@@ -337,7 +337,7 @@
 { "ok": true, "data": { "items": [], "nextAfterId": 43, "timedOut": true } }
 ```
 
-**错误**：`400 VALIDATION_ERROR`（`mailbox`、`after_id` 或 `timeout` 非法）；`403 FORBIDDEN`；`404 NOT_FOUND`。
+**错误**：`400 VALIDATION_ERROR`（`mailbox`、`after_id` 或 `timeout` 非法）；`404 NOT_FOUND`。
 
 ---
 
@@ -378,7 +378,7 @@
 }
 ```
 
-**错误**：`400 VALIDATION_ERROR`（`id` 非正整数）；`403 FORBIDDEN`；`404 NOT_FOUND`。
+**错误**：`400 VALIDATION_ERROR`（`id` 非正整数）；`404 NOT_FOUND`。
 
 ---
 
@@ -409,7 +409,7 @@
 
 Node.js 解码：`Buffer.from(data.contentBase64, "base64")`。
 
-**错误**：`400 VALIDATION_ERROR`（`id` 非正整数）；`403 FORBIDDEN`；`404 NOT_FOUND`（邮件或原始 EML 不存在）。
+**错误**：`400 VALIDATION_ERROR`（`id` 非正整数）；`404 NOT_FOUND`（邮件或原始 EML 不存在）。
 
 ### DELETE /api/v1/emails/:id
 
@@ -423,7 +423,7 @@ Node.js 解码：`Buffer.from(data.contentBase64, "base64")`。
 { "ok": true, "data": { "deleted": true } }
 ```
 
-**错误**：`400 VALIDATION_ERROR`；`403 FORBIDDEN`；`404 NOT_FOUND`；`500 INTERNAL_ERROR`（存储操作失败）。
+**错误**：`400 VALIDATION_ERROR`；`404 NOT_FOUND`；`500 INTERNAL_ERROR`（存储操作失败）。
 
 ---
 
@@ -447,7 +447,7 @@ Node.js 解码：`Buffer.from(data.contentBase64, "base64")`。
 { "ok": true, "data": { "deletedCount": 5 } }
 ```
 
-**错误**：`400 VALIDATION_ERROR`；`403 FORBIDDEN`；`404 NOT_FOUND`。
+**错误**：`400 VALIDATION_ERROR`；`404 NOT_FOUND`。
 
 ## 调用流程示例
 

@@ -39,7 +39,7 @@ npx cf d1 raw <ephemail-db 的 database-id> --sql="$(cat d1-init.sql)"
 
 完成条件：
 
-- `npx cf d1 list` 中存在 `ephemail-db`，且 `SELECT COUNT(*) AS n FROM settings` 返回 6。
+- `npx cf d1 list` 中存在 `ephemail-db`，且 `npx cf d1 raw <ephemail-db 的 database-id> --sql="SELECT COUNT(*) AS n FROM settings"` 返回 10。
 - `npx cf r2 buckets list` 中存在 `ephemail-eml`。
 
 ### 3. 准备 secrets 文件
@@ -79,7 +79,7 @@ npx cf deploy --secrets-file .dev.vars
 
 目标：域名启用 Email Routing，并把收件路由到 `ephemail` Worker。
 
-1. 启用域名 Email Routing（若尚未启用）：`npx cf email-routing enable --name <zone>` 或使用控制台；确认 `npx cf email-routing settings get -z <zone>` 中 `enabled: true`。
+1. 启用域名 Email Routing（若尚未启用）：`npx cf email-routing enable -z <zone>` 或使用控制台；确认 `npx cf email-routing settings get -z <zone>` 中 `enabled: true`。
 2. 配置 catch-all 规则指向 `ephemail`（二选一）：
    - 控制台/CLI 修改现有规则，例如：
 
@@ -105,7 +105,7 @@ npx cf deploy --secrets-file .dev.vars
 完成条件：
 
 - `npx cf email-routing rules catch-all get -z <zone>` 显示 `enabled: true`，action 为 `worker: ["ephemail"]`。
-- 用户从外部邮箱向任意 `MAIL_DOMAIN` 下地址发送测试邮件后：Web 界面能看到邮件，D1 `messages` 表新增记录，R2 `ephemail-eml` 中生成对应 EML。无法自行发送外部邮件时，明确告知用户完成这一步测试。
+- 用户从外部邮箱向任意 `MAIL_DOMAIN` 下地址发送测试邮件后：Web 界面能看到邮件，D1 `messages` 表新增记录（`npx cf d1 raw <ephemail-db 的 database-id> --sql="SELECT COUNT(*) AS n FROM messages"`），R2 `ephemail-eml` 中生成对应 EML（`npx cf r2 objects list --bucket-name ephemail-eml`）。无法自行发送外部邮件时，明确告知用户完成这一步测试。
 
 ### 6. 首次登录与管理员
 
@@ -113,7 +113,30 @@ npx cf deploy --secrets-file .dev.vars
 - 首次使用 `admin` + `.dev.vars` 中的 `ADMIN_PASSWORD` 登录时，系统在 D1 中创建管理员账号；之后密码保存在 D1，通过界面「用户管理 → 编辑管理员」修改。
 - **陷阱**：管理员创建后，再修改 Secret 里的 `ADMIN_PASSWORD` 不会重置密码；轮换 `JWT_TOKEN` 会使已有登录会话失效。
 
-完成条件：登录接口/界面可用（`admin` 登录成功，或 `users` 表中出现 1 条 `role='admin'` 记录）。将管理员用户名和初始密码的存放位置告知用户，并提醒登录后修改密码。
+完成条件：登录接口/界面可用（`admin` 登录成功，或 `npx cf d1 raw <ephemail-db 的 database-id> --sql="SELECT COUNT(*) AS n FROM users WHERE role='admin'"` 返回 1）。将管理员用户名和初始密码的存放位置告知用户，并提醒登录后修改密码。
+
+### 7. 升级已有部署
+
+拉取新代码重新部署时，对已有的 D1 数据库再执行一次初始化脚本，补上新增的表与默认设置：
+
+```bash
+npx cf d1 raw <ephemail-db 的 database-id> --sql="$(cat d1-init.sql)"
+```
+
+- 脚本可以重复执行，不会覆盖管理员在「系统设置」里修改过的值，也不会删除任何数据。
+- 这一步不能省。本次升级新增了配额表 `usage_counters`：漏掉时收信照常（收信配额不生效），发信返回 503（`发信配额未启用，请先重新执行 d1-init.sql`），Worker 日志里出现 `usage_counters_unavailable`。
+- 从 2026-12-22 之前的版本（提交 `2e90afa` 及更早）升级后，部署完成时把下面这些变化告知用户：
+  - 所有已登录的用户和邮箱需要重新登录一次。
+  - 升级前没有设置密码、用邮箱地址当密码登录的邮箱不能再登录；脚本会关闭这些邮箱的登录，要恢复先给邮箱设置密码，再放行登录。
+  - 无主邮箱只能由管理员分配，普通用户不能再认领。
+  - 每个用户最多 10 个 API Key，限流按用户计，修改用户密码会吊销其全部 Key。
+  - `/api/v1` 对无权访问统一返回 404，`wait` 每 2 秒查询一次。
+  - 收信先按原地址精确投递，未命中才做别名归一化。
+  - 自定义与粘贴的邮箱地址不能包含 `.` `+` `-`。
+  - 批量操作一次最多 200 个邮箱，邮件详情每个账号每分钟最多 120 次。
+  - 「系统设置」新增 4 项：全站邮箱总数上限、全站每分钟收信上限、每个用户每分钟发信上限、每个用户每天发信上限。
+
+完成条件：`npx cf d1 raw <ephemail-db 的 database-id> --sql="SELECT COUNT(*) AS n FROM settings"` 返回 10；`npx cf d1 raw <ephemail-db 的 database-id> --sql="SELECT name FROM sqlite_master WHERE type='table' AND name='usage_counters'"` 返回一行。
 
 ## 关键配置细节（易错项）
 
@@ -127,10 +150,10 @@ npx cf deploy --secrets-file .dev.vars
 ### 收信域名、转发与地址规则
 
 - `MAIL_DOMAIN` 为空或漏掉收件域名时，入站邮件会以 `Domain not allowed` 拒收且不会自动建邮箱。多个域名用逗号或空白分隔，自动转小写并去重。
-- `FORWARD_RULES` 支持两种格式：JSON 数组 `[{"prefix":"vip","email":"vip@example.com"}]` 或键值对 `vip=vip@example.com,*=all@example.com`。按归一化后的本地部分做前缀匹配，`*` 为兜底；不配置则不转发。
+- `FORWARD_RULES` 支持两种格式：JSON 数组 `[{"prefix":"vip","email":"vip@example.com"}]` 或键值对 `vip=vip@example.com,*=all@example.com`。按实际投递邮箱的本地部分做前缀匹配，`*` 为兜底；不配置则不转发。
 - 转发目标必须先在 Cloudflare Email Routing 中验证为 Destination Address。邮箱级 `forward_to` 优先于 `FORWARD_RULES`。转发发生在邮件入库之后，转发失败只记录日志、不会补发也不会拒收邮件。
-- 地址别名归一化：本地部分转小写后把 `.`、`+`、`-` 当分隔符，只保留最后一个分隔符之后的部分作为邮箱本地部分（例如 `a.b+tag@example.com` 归入 `tag@example.com` 邮箱）；分隔符在首位、末尾无内容或无分隔符时保持原地址。不存在于 `mailboxes` 的合法地址会自动创建无主邮箱。
-- 默认运营参数（保存在 D1 `settings` 表，部署后用管理界面「系统设置」修改）：单邮箱最多 500 封、单封最大 1024 KB（超出直接拒收）、单邮箱每分钟最多 10 封、API Key 限流 120 次/分钟、默认查看窗口 24 小时、会话 7 天。
+- 地址别名归一化：入站先按原地址精确投递，未命中时把本地部分的 `.`、`+`、`-` 当分隔符，只保留最后一个分隔符之后的部分作为邮箱本地部分（例如 `a.b+tag@example.com` 归入 `tag@example.com` 邮箱）；分隔符在首位、末尾无内容或无分隔符时保持原地址。不存在于 `mailboxes` 的合法地址会自动创建无主邮箱；无主邮箱只能由管理员分配，普通用户不能认领。
+- 默认运营参数（保存在 D1 `settings` 表，部署后用管理界面「系统设置」修改）：单邮箱最多 500 封、单封最大 1024 KB（超出直接拒收）、单邮箱每分钟最多 10 封、全站邮箱总数上限 10000、全站每分钟最多收信 600 封、每用户每分钟最多发信 100 封与每天 500 封（管理员不受发信限制）、API Key 限流 120 次/分钟（按用户计）、默认查看窗口 24 小时、会话 7 天。
 
 ### 发件渠道（不是 Cloudflare 服务）
 
@@ -148,6 +171,7 @@ npx cf deploy --secrets-file .dev.vars
 | 入站邮件被拒 `Domain not allowed` | `MAIL_DOMAIN` 未包含该域名，或修改后未重新部署 |
 | 邮件未进入 Worker | 域名未启用 Email Routing、catch-all 未指向 `ephemail`，或被优先级更高的具体地址规则拦截 |
 | 发件返回 503 `PROVIDER_NOT_CONFIGURED` | 对应渠道密钥为空、域名映射未匹配发件域名，或渠道未配置 |
+| 日志出现 `usage_counters_unavailable` | 升级后没有重新执行 `d1-init.sql`；执行后收发信配额生效 |
 
 ## 必须交给用户的操作
 
@@ -161,7 +185,7 @@ npx cf deploy --secrets-file .dev.vars
 
 ## 完成检查清单
 
-- [ ] `ephemail-db` 已创建，`d1-init.sql` 已执行，`settings` 表有 6 条记录。
+- [ ] `ephemail-db` 已创建，`d1-init.sql` 已执行，`settings` 表有 10 条记录。
 - [ ] `ephemail-eml` 已创建。
 - [ ] `ephemail` Worker 已部署，`/api/health` 返回 200 且 `ok: true`。
 - [ ] `MAIL_DOMAIN` 包含全部收信域名；如需转发，目标地址已验证且规则符合预期。
