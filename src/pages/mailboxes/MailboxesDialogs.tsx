@@ -10,7 +10,7 @@ interface Props {
   onCloseForward: () => void;
   onSaveForward: (target: string | null) => void;
   onClosePassword: () => void;
-  onSavePassword: (password: string) => void;
+  onSavePassword: (password: string) => Promise<void>;
   onCloseReset: () => void;
   onConfirmReset: () => void;
   onCloseDelete: () => void;

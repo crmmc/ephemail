@@ -52,15 +52,22 @@ export function ForwardTargetModal({ title, initial, allowClear = true, onSave, 
 
 export function ChangePasswordModal({ address, onSave, onClose }: {
   address: string;
-  onSave: (password: string) => void;
+  onSave: (password: string) => Promise<void>;
   onClose: () => void;
 }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
 
-  const submit = () => {
+  const submit = async () => {
+    if (saving) return;
     if (password.length < 6) { setError("密码长度至少 6 位"); return; }
-    onSave(password);
+    setSaving(true);
+    try {
+      await onSave(password);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -70,7 +77,9 @@ export function ChangePasswordModal({ address, onSave, onClose }: {
       footer={
         <>
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" onClick={submit}>保存</button>
+          <button className="btn btn-primary" onClick={() => { void submit(); }} disabled={saving}>
+            {saving ? "保存中…" : "保存"}
+          </button>
         </>
       }
     >

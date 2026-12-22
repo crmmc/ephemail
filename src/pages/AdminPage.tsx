@@ -114,8 +114,8 @@ export default function AdminPage() {
         <ConfirmDialog
           title="删除用户"
           message={
-            `确定删除用户 ${page.deleteTarget.username}？其邮箱绑定关系将一并解除，邮箱、邮件与原始 EML 保留并变为无主邮箱；` +
-            "该用户名下的全部 API 密钥将被吊销。"
+            `确定删除用户 ${page.deleteTarget.username}？其邮箱绑定关系将一并解除，邮箱、邮件与原始 EML 保留并变为无主邮箱，` +
+            "邮箱的登录密码、已登录会话与转发设置会一并清除；该用户名下的全部 API 密钥将被吊销。"
           }
           confirmText="删除"
           onConfirm={() => {

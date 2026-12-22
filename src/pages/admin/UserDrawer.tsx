@@ -84,7 +84,7 @@ export default function UserDrawer({ user, onClose }: { user: User; onClose: () 
       {drawer.unbindTarget && (
         <ConfirmDialog
           title="解绑邮箱"
-          message={`确定解除 ${drawer.unbindTarget.address} 与该用户的绑定？仅解除绑定，不删除邮箱和邮件，邮箱会变回无主邮箱。`}
+          message={`确定解除 ${drawer.unbindTarget.address} 与该用户的绑定？邮箱和邮件保留并变回无主邮箱；该邮箱的登录密码、已登录会话与转发设置会一并清除。`}
           confirmText="解绑"
           onConfirm={() => {
             const target = drawer.unbindTarget;

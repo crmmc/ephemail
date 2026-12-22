@@ -122,7 +122,7 @@ export default function MailboxesPage() {
         onCloseForward={() => page.setForwardTarget(null)}
         onSaveForward={(target) => { void page.saveForward(target); }}
         onClosePassword={page.closePassword}
-        onSavePassword={(password) => { void page.savePassword(password); }}
+        onSavePassword={page.savePassword}
         onCloseReset={() => page.setResetTarget(null)}
         onConfirmReset={() => {
           const target = page.resetTarget;

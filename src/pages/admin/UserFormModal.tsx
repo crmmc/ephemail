@@ -115,6 +115,9 @@ export default function UserFormModal({ mode, user, onClose, onSave, onDelete }:
             placeholder={mode === "create" || isAdminEdit ? "至少 6 位" : "留空则不修改"}
           />
         </div>
+        {mode === "edit" && !isAdminEdit && password !== "" && (
+          <p className="form-hint">保存后该用户的全部 API 密钥会被吊销。</p>
+        )}
         {!isAdminEdit && (
           <>
             <div className="form-row">
@@ -141,7 +144,7 @@ export default function UserFormModal({ mode, user, onClose, onSave, onDelete }:
             </div>
           </>
         )}
-        {isAdminEdit && <p className="form-hint">管理员账号不可删除、用户名不可修改，仅可修改密码。</p>}
+        {isAdminEdit && <p className="form-hint">管理员账号不可删除、用户名不可修改，仅可修改密码。保存后需要重新登录，你的全部 API 密钥会被吊销。</p>}
         {error && <div className="form-error">{error}</div>}
       </form>
     </Modal>

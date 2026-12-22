@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type SetStateAction } from "react";
+import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   useBatchMailboxes,
   useDeleteMailbox,
@@ -45,6 +45,8 @@ export function useMailboxOperations({
   const [passwordTarget, setPasswordTarget] = useState<ManagedMailbox | null>(null);
   // 批量放行前还需设密的邮箱；非 null 表示处于「设密完成后放行」流程，空数组表示设密已完成待放行。
   const [allowQueue, setAllowQueue] = useState<ManagedMailbox[] | null>(null);
+  // 「设密后放行」流程的编号：取消或重新开始都会换号，进行中的保存在请求返回后发现编号变了就不再继续。
+  const allowFlowRef = useRef(0);
   const [resetTarget, setResetTarget] = useState<ManagedMailbox | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ManagedMailbox | null>(null);
   const [editTarget, setEditTarget] = useState<ManagedMailbox | null>(null);
@@ -67,7 +69,7 @@ export function useMailboxOperations({
       });
       if ("updated" in result) showToast(`已更新 ${result.updated} 个邮箱`);
       else if ("unbound" in result) {
-        showToast(`已解绑 ${result.unbound} 个邮箱（变为无主邮箱，邮箱和邮件保留）`);
+        showToast(`已解绑 ${result.unbound} 个邮箱（变回无主，密码与转发已清除）`);
       }
       setSelectedIds(new Set());
     } catch (err) {
@@ -91,6 +93,7 @@ export function useMailboxOperations({
       if (withoutPassword.length > 0) {
         const [first, ...rest] = withoutPassword;
         if (first === undefined) return;
+        allowFlowRef.current += 1;
         setAllowQueue(rest);
         setPasswordTarget(first);
         return;
@@ -168,8 +171,10 @@ export function useMailboxOperations({
 
   const savePassword = async (password: string) => {
     if (passwordTarget === null) return;
+    const flow = allowFlowRef.current;
     try {
       await passwordMutation.mutateAsync({ id: passwordTarget.id, password });
+      if (allowFlowRef.current !== flow) return;
       showToast("密码已修改");
       const [next, ...rest] = allowQueue ?? [];
       if (next !== undefined) {
@@ -188,6 +193,7 @@ export function useMailboxOperations({
 
   // 取消改密弹窗：同时放弃「设密后放行」流程，不提交任何放行请求。
   const closePassword = () => {
+    allowFlowRef.current += 1;
     setPasswordTarget(null);
     setAllowQueue(null);
   };

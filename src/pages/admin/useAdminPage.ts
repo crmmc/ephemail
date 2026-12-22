@@ -76,7 +76,13 @@ export function useAdminPage() {
       if (values.password !== "") patch.password = values.password;
     }
     await updateUser.mutateAsync({ id: target.id, patch });
-    showToast(target.role === "admin" ? "管理员密码已更新，请重新登录" : "用户已更新");
+    showToast(
+      target.role === "admin"
+        ? "管理员密码已更新，API 密钥已吊销，请重新登录"
+        : patch.password !== undefined
+          ? "用户已更新，密码已重置，其 API 密钥已吊销"
+          : "用户已更新",
+    );
     setForm(null);
   };
 
