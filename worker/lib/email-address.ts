@@ -8,7 +8,7 @@
  */
 export function extractEmail(raw: string | null | undefined): string {
   const trimmed = String(raw ?? "").trim();
-  const match = trimmed.match(/<([^>]+)>/);
+  const match = trimmed.match(/<([^<>]+)>/);
   if (match) return match[1].trim();
   return trimmed.split(/\s/)[0] ?? trimmed;
 }

@@ -11,7 +11,7 @@ interface CounterRow {
   day_count: number;
 }
 interface BatchResult {
-  results: Array<{ index: number; success: boolean; error?: string }>;
+  results: Array<{ index: number; success: boolean; error?: string; providerMessageId?: string | null; sent?: { id: number } }>;
 }
 interface LimitedResponse {
   status: number;
@@ -213,5 +213,60 @@ test("send quota is consumed only after sender validation passes", async () => {
 
     await apiOk(alice, "POST", "/api/send", item("ok"));
     assertError(await apiRequest(alice, "POST", "/api/send", item("again")), 429, "RATE_LIMITED");
+  });
+});
+
+test("POST /api/send/batch keeps going when one sent record fails to persist", async () => {
+  const { env, aliceId } = await setupSending({ SENDFLARE_API_KEY: "example.com=sf_key" });
+  const alice = await loginAs(env, "alice", TEST_PASSWORD);
+  await env.TEMP_MAIL_DB.exec(
+    "CREATE TRIGGER fail_sent_persist BEFORE INSERT ON sent_emails WHEN NEW.subject = 'persist-fail' " +
+      "BEGIN SELECT RAISE(ABORT, 'persist boom'); END;",
+  );
+  await withGlobalFetch(sendflareFetch, async (calls) => {
+    const data = await apiOk<BatchResult>(alice, "POST", "/api/send/batch", {
+      items: [item("one"), item("fail-one"), item("persist-fail"), item("two")],
+    });
+    assert.deepEqual(data.results.map((entry) => entry.success), [true, false, true, true]);
+    assert.equal(calls.length, 4);
+    assert.equal(data.results[1].error, "sendflare failure");
+    // 渠道已受理但写库失败：记为已发出、带渠道消息 ID、没有发件记录。
+    const unpersisted = data.results[2];
+    assert.equal(unpersisted.providerMessageId, "sf-persist-fail");
+    assert.equal("sent" in unpersisted, false);
+    assert.equal(unpersisted.error, "邮件已发出，但发件记录写入失败");
+    assert.ok(data.results[0].sent && data.results[3].sent);
+    assert.equal(await dbValue<number>(env, "SELECT COUNT(*) AS total FROM sent_emails WHERE user_id = ?", aliceId), 2);
+    // 预扣 4 封，只退渠道未受理的 1 封；写库失败的那封确实发出了，不退。
+    const row = await readCounter(env, `send:${aliceId}`);
+    assert.ok(row);
+    assert.deepEqual([row.minute_count, row.day_count], [3, 3]);
+  });
+});
+
+test("POST /api/send returns 503 instead of skipping quotas when usage_counters is missing", async () => {
+  const { env } = await setupSending({ RESEND_API_KEY: "re_key" });
+  await env.TEMP_MAIL_DB.exec("DROP TABLE usage_counters");
+  const alice = await loginAs(env, "alice", TEST_PASSWORD);
+  const admin = await loginAs(env, "admin", TEST_PASSWORD);
+  await withGlobalFetch(resendFetch, async (calls) => {
+    const single = await apiRequest(alice, "POST", "/api/send", item("one"));
+    const batch = await apiRequest(alice, "POST", "/api/send/batch", { items: [item("two")] });
+    for (const response of [single, batch]) {
+      assert.deepEqual([response.status, response.body], [503, {
+        ok: false,
+        error: { code: "INTERNAL_ERROR", message: "发信配额未启用，请先重新执行 d1-init.sql" },
+      }]);
+    }
+    assert.equal(calls.length, 0);
+
+    // 管理员不经过发信配额，单发与批量都照常发信。
+    await apiOk(admin, "POST", "/api/send", adminItem("one"));
+    const adminBatch = await apiOk<BatchResult>(admin, "POST", "/api/send/batch", {
+      items: [adminItem("b1"), adminItem("b2")],
+    });
+    assert.deepEqual(adminBatch.results.map((entry) => entry.success), [true, true]);
+    // 单发 1 次 + Resend 批量接口 1 次。
+    assert.equal(calls.length, 2);
   });
 });

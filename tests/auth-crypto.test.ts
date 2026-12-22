@@ -23,6 +23,7 @@ import {
   validatePassword,
   validateUsername,
 } from "../worker/lib/validation.ts";
+import { SESSION_COOKIE_NAME, createTestApp, createTestEnv, jsonRequest } from "./harness/app.ts";
 
 const TEST_SECRET = "unit-test-jwt-secret";
 const NOW_MS = 1_700_000_000_000;
@@ -135,7 +136,7 @@ test("signSessionToken and verifySessionToken round-trip claims with iat/exp in 
 
   const verified = await verifySessionToken(TEST_SECRET, token, NOW_MS);
   assert.ok(verified);
-  assert.deepEqual(verified, { ...claims, iat: NOW_SECONDS, exp: NOW_SECONDS + 7 * 86_400 });
+  assert.deepEqual(verified, { ...claims, sv: 1, iat: NOW_SECONDS, exp: NOW_SECONDS + 7 * 86_400 });
 
   const mailboxToken = await signSessionToken(
     TEST_SECRET,
@@ -171,7 +172,7 @@ test("verifySessionToken rejects wrong secret, tampering, and malformed tokens",
 test("verifySessionToken enforces header alg, expiration boundary, and payload shape", async () => {
   const validPayload = {
     sub: "1", role: "admin", username: "admin", userId: 1, av: 0,
-    iat: NOW_SECONDS, exp: NOW_SECONDS + 3600,
+    sv: 1, iat: NOW_SECONDS, exp: NOW_SECONDS + 3600,
   };
   const noneAlgToken = craftJwt(TEST_SECRET, { alg: "none", typ: "JWT" }, validPayload);
   assert.equal(await verifySessionToken(TEST_SECRET, noneAlgToken, NOW_MS), null);
@@ -194,6 +195,32 @@ test("verifySessionToken enforces header alg, expiration boundary, and payload s
   for (const payload of invalidPayloads) {
     const crafted = craftJwt(TEST_SECRET, { alg: "HS256", typ: "JWT" }, payload);
     assert.equal(await verifySessionToken(TEST_SECRET, crafted, NOW_MS), null);
+  }
+});
+
+test("tokens issued before the session version field existed are rejected by verifySessionToken and cleared at the API layer", async () => {
+  // 升级前签发的凭证没有 sv：签名有效也必须按未登录处理。
+  const legacyPayload = {
+    sub: "1", role: "admin", username: "admin", userId: 1, av: 0,
+    iat: NOW_SECONDS, exp: NOW_SECONDS + 3600,
+  };
+  const legacyToken = craftJwt(TEST_SECRET, { alg: "HS256", typ: "JWT" }, legacyPayload);
+  assert.equal(await verifySessionToken(TEST_SECRET, legacyToken, NOW_MS), null);
+
+  // 接口层：需要登录的接口返回 401，并清除 Cookie。
+  const app = createTestApp(createTestEnv({ JWT_TOKEN: TEST_SECRET }));
+  app.cookies.set(SESSION_COOKIE_NAME, legacyToken);
+  const response = await jsonRequest(app, "/api/mailboxes");
+  assert.deepEqual([response.status, response.body.ok ? "" : response.body.error.code], [401, "UNAUTHORIZED"]);
+  assert.ok(response.headers.getSetCookie().join(";").includes("Max-Age=0"));
+  assert.equal(app.cookies.get(SESSION_COOKIE_NAME), undefined);
+});
+
+test("verifySessionToken rejects tokens whose session version differs from the current one", async () => {
+  const current = { sub: "1", role: "user", username: "alice", userId: 1, av: 0, iat: NOW_SECONDS, exp: NOW_SECONDS + 3600 };
+  for (const sv of [0, 2, "1"]) {
+    const crafted = craftJwt(TEST_SECRET, { alg: "HS256", typ: "JWT" }, { ...current, sv });
+    assert.equal(await verifySessionToken(TEST_SECRET, crafted, NOW_MS), null, `sv=${String(sv)}`);
   }
 });
 

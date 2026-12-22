@@ -93,15 +93,10 @@ export async function consumeUsage(db: UsageDb, options: ConsumeUsageOptions): P
   const overDay = amount > dayCap;
   if (overMinute || overDay) return limited(label, now, minute, overMinute, day, overDay);
 
-  // 表不存在时限流不生效，按已计数处理。
-  const result = await tolerateMissingTable(
-    () =>
-      db
-        .prepare(CONSUME_SQL)
-        .bind(scope, minute, amount, day, day === 0 ? 0 : amount, minuteLimit, dayCap)
-        .run(),
-    { meta: { changes: 1 } },
-  );
+  const result = await db
+    .prepare(CONSUME_SQL)
+    .bind(scope, minute, amount, day, day === 0 ? 0 : amount, minuteLimit, dayCap)
+    .run();
   if (result.meta.changes === 1) return { allowed: true, retryAfterSeconds: 0, message: "" };
 
   // 未计数：读回该行判断超的是哪个窗口，才能给出准确的 Retry-After。
@@ -115,16 +110,12 @@ export async function consumeUsage(db: UsageDb, options: ConsumeUsageOptions): P
 }
 
 export async function refundUsage(db: UsageDb, scope: string, amount: number): Promise<void> {
-  await tolerateMissingTable(
-    () =>
-      db
-        .prepare(
-          "UPDATE usage_counters SET minute_count = MAX(minute_count - ?, 0), day_count = MAX(day_count - ?, 0) WHERE scope = ?",
-        )
-        .bind(amount, amount, scope)
-        .run(),
-    { meta: { changes: 0 } },
-  );
+  await db
+    .prepare(
+      "UPDATE usage_counters SET minute_count = MAX(minute_count - ?, 0), day_count = MAX(day_count - ?, 0) WHERE scope = ?",
+    )
+    .bind(amount, amount, scope)
+    .run();
 }
 
 // 只读预检：分钟窗口已经用满时为真。让调用方在产生任何写入之前先拒收；真正的计数仍由 consumeUsage 原子完成。
@@ -134,32 +125,24 @@ export async function isMinuteUsageExhausted(
   now: number,
   minuteLimit: number,
 ): Promise<boolean> {
-  const row = await tolerateMissingTable(
-    () =>
-      db
-        .prepare("SELECT minute_start, minute_count FROM usage_counters WHERE scope = ?")
-        .bind(scope)
-        .first<Pick<CounterRow, "minute_start" | "minute_count">>(),
-    null,
-  );
+  const row = await db
+    .prepare("SELECT minute_start, minute_count FROM usage_counters WHERE scope = ?")
+    .bind(scope)
+    .first<Pick<CounterRow, "minute_start" | "minute_count">>();
   return row !== null && row.minute_start === Math.floor(now / MINUTE_MS) * MINUTE_MS && row.minute_count >= minuteLimit;
 }
 
-// 升级后尚未重新执行 d1-init.sql 时 usage_counters 还不存在。此时限流退化为不生效并告警一次，
-// 否则收信会在查询时抛错，邮件既不拒收也不入库。其他数据库错误照常抛出。
+// 升级后尚未重新执行 d1-init.sql 时 usage_counters 还不存在。每个运行实例只告警一次；
+// 收信由调用方降级放行（拒收会让邮件既不入库也不重试），发信直接拒绝。
 let missingTableWarned = false;
 
-async function tolerateMissingTable<T>(query: () => Promise<T>, fallback: T): Promise<T> {
-  try {
-    return await query();
-  } catch (error) {
-    if (!(error instanceof Error) || !/no such table/i.test(error.message)) throw error;
-    if (!missingTableWarned) {
-      missingTableWarned = true;
-      console.warn("usage_counters_unavailable", { hint: "请重新执行 d1-init.sql 以启用收发信配额" });
-    }
-    return fallback;
+export function isUsageTableMissing(error: unknown): boolean {
+  if (!(error instanceof Error) || !/no such table/i.test(error.message)) return false;
+  if (!missingTableWarned) {
+    missingTableWarned = true;
+    console.warn("usage_counters_unavailable", { hint: "请重新执行 d1-init.sql 以启用收发信配额" });
   }
+  return true;
 }
 
 function sendUsageScope(userId: number): string {
@@ -171,14 +154,21 @@ function sendUsageScope(userId: number): string {
 export async function consumeSendQuota(db: D1Database, user: UserSession, amount: number): Promise<boolean> {
   if (user.role === "admin") return false;
   const settings = await getSettings(db);
-  const usage = await consumeUsage(db, {
-    scope: sendUsageScope(user.userId),
-    amount,
-    now: Date.now(),
-    minuteLimit: settings.maxSendPerMinutePerUser,
-    dayLimit: settings.maxSendPerDayPerUser,
-    label: "发信",
-  });
+  let usage: UsageResult;
+  try {
+    usage = await consumeUsage(db, {
+      scope: sendUsageScope(user.userId),
+      amount,
+      now: Date.now(),
+      minuteLimit: settings.maxSendPerMinutePerUser,
+      dayLimit: settings.maxSendPerDayPerUser,
+      label: "发信",
+    });
+  } catch (error) {
+    // 预扣发生在调用渠道之前，拒绝只是这一次请求失败、不丢数据；放行则配额静默失效。
+    if (isUsageTableMissing(error)) throw new ApiError("INTERNAL_ERROR", "发信配额未启用，请先重新执行 d1-init.sql", 503);
+    throw error;
+  }
   if (!usage.allowed) throw new UsageLimitError(usage.message, usage.retryAfterSeconds);
   return true;
 }

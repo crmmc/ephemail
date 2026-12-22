@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import worker from "../worker/index.ts";
-import { consumeUsage, isMinuteUsageExhausted, refundUsage, type ConsumeUsageOptions, type UsageDb } from "../worker/lib/usage.ts";
+import { ApiError } from "../worker/lib/errors.ts";
+import { consumeSendQuota, consumeUsage, isMinuteUsageExhausted, refundUsage, type ConsumeUsageOptions, type UsageDb } from "../worker/lib/usage.ts";
 import type { TestEnv } from "./harness/app.ts";
 import { applyInitSql, createTestD1, type TestD1 } from "./harness/d1.ts";
 import { buildRawEml, createFakeEmailMessage, type FakeEmailMessage, type FakeEmailMessageOptions } from "./harness/mail.ts";
@@ -159,15 +160,31 @@ test("isMinuteUsageExhausted only reports an exhausted current window", async ()
   db.close();
 });
 
-test("usage limits stop applying instead of failing when usage_counters is missing", async () => {
-  // 升级后漏跑 d1-init.sql：限流不生效，但收发信不能因为查不到表而失败。
+test("counters throw when usage_counters is missing while inbound mail is stored and sending is refused", async () => {
+  // 升级后漏跑 d1-init.sql：计数函数抛出数据库原始错误，由调用方决定降级（收信）还是拒绝（发信）。
   const db = createTestD1();
   await applyInitSql(db);
   await db.exec("DROP TABLE usage_counters");
-  assert.deepEqual(await consume(db), { allowed: true, retryAfterSeconds: 0, message: "" });
-  assert.equal(await isMinuteUsageExhausted(db, "send:1", NOW, 1), false);
-  await refundUsage(db, "send:1", 1);
+  await assert.rejects(consume(db), /no such table/i);
+  await assert.rejects(isMinuteUsageExhausted(db, "send:1", NOW, 1), /no such table/i);
+  await assert.rejects(refundUsage(db, "send:1", 1), /no such table/i);
   db.close();
+
+  // 收信照常入库，拒收会让邮件既不入库也不重试。
+  const env = await setupMailboxEnv();
+  await env.TEMP_MAIL_DB.exec("DROP TABLE usage_counters");
+  const stored = await deliver(env, { raw: buildRawEml({ to: "a@example.com" }) });
+  assert.deepEqual(stored.rejectedReasons, []);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM messages"), 1);
+
+  // 发信在调用渠道之前预扣，缺表时拒绝请求而不是放行。
+  const alice = { role: "user" as const, userId: 1, username: "alice", canSend: true, mailboxLimit: 10, authVersion: 0 };
+  await assert.rejects(
+    consumeSendQuota(env.TEMP_MAIL_DB, alice, 1),
+    (error: unknown) =>
+      error instanceof ApiError && error.status === 503 && error.code === "INTERNAL_ERROR" &&
+      error.message === "发信配额未启用，请先重新执行 d1-init.sql",
+  );
 });
 
 test("usage counting does not swallow unrelated database errors", async () => {

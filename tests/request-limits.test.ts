@@ -50,6 +50,26 @@ function postRawJson(app: TestApp, path: string, body: string) {
   });
 }
 
+// 没有 Content-Length 的流式请求体：state 记录从流里拉取的块数与是否被取消。
+function streamedRequest(chunks: Uint8Array[]) {
+  const state = { pulled: 0, cancelled: false };
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (state.pulled >= chunks.length) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(chunks[state.pulled]);
+      state.pulled += 1;
+    },
+    cancel() {
+      state.cancelled = true;
+    },
+  });
+  const request = new Request("http://ephemail.test/api/x", { method: "POST", body: stream, duplex: "half" });
+  return { request, state };
+}
+
 test("parseMailboxBatchBody caps unique ids at 200", () => {
   const ids = (count: number) => Array.from({ length: count }, (_, index) => index + 1);
   assert.deepEqual(parseMailboxBatchBody({ ids: ids(MAX_BATCH_IDS), action: "deny" }), { ids: ids(MAX_BATCH_IDS), action: "deny" });
@@ -108,6 +128,65 @@ test("readJsonBody rejects oversized Content-Length before reading the body", as
     readJsonBody(new Request(url, { method: "POST", body: "{bad" })),
     (error: unknown) => isApiError(error, "VALIDATION_ERROR", 400, "请求体不是合法的 JSON"),
   );
+});
+
+test("readJsonBody stops reading a streamed body once the actual size exceeds the limit", async () => {
+  const chunkBytes = 1024;
+  const totalBytes = 80 * 1024;
+  const chunks = Array.from({ length: totalBytes / chunkBytes }, () => new Uint8Array(chunkBytes).fill(0x78));
+  const { request, state } = streamedRequest(chunks);
+  assert.equal(request.headers.get("content-length"), null);
+  await assert.rejects(readJsonBody(request), (error: unknown) => isApiError(error, "VALIDATION_ERROR", 400, "请求体过大"));
+  assert.equal(state.cancelled, true);
+  assert.ok(state.pulled * chunkBytes < totalBytes, `pulled ${state.pulled * chunkBytes} bytes`);
+});
+
+test("readJsonBody parses a streamed body within the limit across chunk boundaries", async () => {
+  // 多字节字符按 3 字节编码，100 字节的切点会落在字符中间：流式解码不能把它拆坏。
+  const pad = "中".repeat(300);
+  const bytes = new TextEncoder().encode(JSON.stringify({ pad }));
+  const chunks = Array.from({ length: Math.ceil(bytes.length / 100) }, (_, index) => bytes.slice(index * 100, (index + 1) * 100));
+  const { request, state } = streamedRequest(chunks);
+  assert.equal(request.headers.get("content-length"), null);
+  assert.deepEqual(await readJsonBody(request), { pad });
+  assert.equal(state.cancelled, false);
+  assert.equal(state.pulled, chunks.length);
+});
+
+test("readJsonBody rejects by actual size when Content-Length understates the body", async () => {
+  const request = new Request("http://ephemail.test/api/x", {
+    method: "POST",
+    headers: { "content-length": "1000" },
+    body: "x".repeat(80 * 1024),
+  });
+  await assert.rejects(readJsonBody(request), (error: unknown) => isApiError(error, "VALIDATION_ERROR", 400, "请求体过大"));
+});
+
+test("readJsonBody allows exactly the limit across uneven chunks and keeps stream failures at 400", async () => {
+  // 上限 16 字节：6+10 恰好等于上限要正常解析，6+11 多 1 字节要拒绝。
+  const exact = new TextEncoder().encode('{"pad":"123456"}');
+  assert.equal(exact.length, 16);
+  const atLimit = streamedRequest([exact.slice(0, 6), exact.slice(6)]);
+  assert.deepEqual(await readJsonBody(atLimit.request, 16), { pad: "123456" });
+  assert.equal(atLimit.state.cancelled, false);
+  const overLimit = streamedRequest([exact.slice(0, 6), new Uint8Array(11).fill(0x20)]);
+  await assert.rejects(readJsonBody(overLimit.request, 16), (error: unknown) => isApiError(error, "VALIDATION_ERROR", 400, "请求体过大"));
+  assert.equal(overLimit.state.cancelled, true);
+
+  // 客户端中途断开时 reader.read() 拒绝：仍是 400，不让原始异常进入 500。
+  let pulls = 0;
+  const aborted = new Request("http://ephemail.test/api/x", {
+    method: "POST",
+    duplex: "half",
+    body: new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls > 1) throw new Error("client aborted");
+        controller.enqueue(new Uint8Array(2).fill(0x7b));
+      },
+    }),
+  });
+  await assert.rejects(readJsonBody(aborted), (error: unknown) => isApiError(error, "VALIDATION_ERROR", 400, "请求体不是合法的 JSON"));
 });
 
 test("send routes accept bodies up to 4MB while other routes stop at 64KB", async () => {

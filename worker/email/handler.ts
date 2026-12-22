@@ -2,7 +2,7 @@ import { extractEmail, getEmailDomain, normalizeEmailAlias, parseMailDomains } f
 import { findMailboxByAddress, type MailboxRow } from "../lib/mailboxes.ts";
 import { buildEmlObjectKey, putEmlObject } from "../lib/r2.ts";
 import { getSettings } from "../lib/settings.ts";
-import { consumeUsage, isMinuteUsageExhausted } from "../lib/usage.ts";
+import { consumeUsage, isMinuteUsageExhausted, isUsageTableMissing } from "../lib/usage.ts";
 import { forwardInboundEmail, resolveInboundForwardTarget } from "./forwarder.ts";
 import { fallbackInboundMetadata, parseInboundEmail, type InboundEmailMetadata } from "./parser.ts";
 
@@ -18,6 +18,16 @@ const REJECT_RATE_LIMITED = "Rate limit exceeded";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+// 升级后未重跑 d1-init.sql 时 usage_counters 不存在：收信照常放行，拒收会让邮件既不入库也不重试。
+async function usageOr<T>(query: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await query();
+  } catch (error) {
+    if (isUsageTableMissing(error)) return fallback;
+    throw error;
+  }
 }
 
 function rejectMessage(
@@ -218,7 +228,11 @@ async function processInboundEmail(message: ForwardableEmailMessage, env: Env): 
 
   const now = Date.now();
   // 全站限流已经触发时先拒收，不再查找或创建邮箱；真正的计数仍在入库前原子完成。
-  if (await isMinuteUsageExhausted(db, INBOUND_USAGE_SCOPE, now, settings.maxInboundPerMinuteGlobal)) {
+  const exhausted = await usageOr(
+    () => isMinuteUsageExhausted(db, INBOUND_USAGE_SCOPE, now, settings.maxInboundPerMinuteGlobal),
+    false,
+  );
+  if (exhausted) {
     rejectMessage(message, REJECT_RATE_LIMITED, { global: true });
     return;
   }
@@ -246,13 +260,17 @@ async function processInboundEmail(message: ForwardableEmailMessage, env: Env): 
   }
 
   // 全站每分钟收信上限：单邮箱维度的检查全部通过后才计数，被拒收的邮件不消耗全站额度。
-  const inbound = await consumeUsage(db, {
-    scope: INBOUND_USAGE_SCOPE,
-    amount: 1,
-    now,
-    minuteLimit: settings.maxInboundPerMinuteGlobal,
-    label: "收信",
-  });
+  const inbound = await usageOr(
+    () =>
+      consumeUsage(db, {
+        scope: INBOUND_USAGE_SCOPE,
+        amount: 1,
+        now,
+        minuteLimit: settings.maxInboundPerMinuteGlobal,
+        label: "收信",
+      }),
+    { allowed: true, retryAfterSeconds: 0, message: "" },
+  );
   if (!inbound.allowed) {
     rejectMessage(message, REJECT_RATE_LIMITED, { global: true });
     return;
