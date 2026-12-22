@@ -3,11 +3,15 @@ import { hashPassword } from "../../worker/lib/crypto.ts";
 import { ApiError } from "../../worker/lib/errors.ts";
 import { createTestApp, createTestEnv, jsonRequest, type TestApp, type TestEnv } from "./app.ts";
 import { applyInitSql } from "./d1.ts";
+import { resetMailboxCountCache } from "../../worker/email/handler.ts";
 
 export const TEST_PASSWORD = "user-pass-123";
+export const TEST_MAILBOX_PASSWORD = "mailbox-rxkq-731";
 let attemptIpSequence = 0;
 
 export async function setupMailboxEnv(overrides: Partial<TestEnv> = {}): Promise<TestEnv> {
+  // 全站邮箱数缓存是模块级的，每个用例新建数据库前先清空，避免串数。
+  resetMailboxCountCache();
   const env = createTestEnv(overrides);
   await applyInitSql(env.TEMP_MAIL_DB);
   return env;
@@ -37,6 +41,8 @@ export async function seedUser(env: TestEnv, username: string, options: SeedUser
 
 export interface SeedMailboxOptions {
   ownerId?: number;
+  /** 给出时写入该密码的哈希；省略则 password_hash 为 NULL（未设置密码，不能登录）。 */
+  password?: string;
   canLogin?: boolean;
   forwardTo?: string | null;
   viewWindowHours?: number | null;
@@ -46,13 +52,15 @@ export interface SeedMailboxOptions {
 
 export async function seedMailbox(env: TestEnv, address: string, options: SeedMailboxOptions = {}): Promise<number> {
   const at = address.indexOf("@");
+  const passwordHash = options.password === undefined ? null : await hashPassword(options.password);
   const result = await env.TEMP_MAIL_DB.prepare(
-    "INSERT INTO mailboxes (address, local_part, domain, password_hash, can_login, forward_to, view_window_hours, auth_version, message_count, unread_count, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?, 0, 0, 0, ?)",
+    "INSERT INTO mailboxes (address, local_part, domain, password_hash, can_login, forward_to, view_window_hours, auth_version, message_count, unread_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?)",
   )
     .bind(
       address,
       address.slice(0, at),
       address.slice(at + 1),
+      passwordHash,
       options.canLogin === true ? 1 : 0,
       options.forwardTo ?? null,
       options.viewWindowHours ?? null,

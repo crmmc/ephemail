@@ -149,20 +149,22 @@ export async function findMailboxByAddress(db: D1Database, address: string): Pro
 /**
  * 邮箱内容访问的统一入口：admin/user 必须绑定该邮箱（管理员也不例外），
  * mailbox 会话只能访问自己的邮箱并返回生效的查看窗口。
+ * 不存在与无权返回同一个 404，避免借此探测他人邮箱地址。
  */
 export async function getMailboxAccess(
   db: D1Database,
   session: SessionContext,
   addressOrId: string | number,
+  notFoundMessage = "邮箱不存在",
 ): Promise<MailboxAccess> {
   const mailbox =
     typeof addressOrId === "number"
       ? await findMailboxById(db, addressOrId)
       : await findMailboxByAddress(db, addressOrId.trim().toLowerCase());
-  if (mailbox === null) throw new ApiError("NOT_FOUND", "邮箱不存在", 404);
+  if (mailbox === null) throw new ApiError("NOT_FOUND", notFoundMessage, 404);
 
   if (session.role === "mailbox") {
-    if (mailbox.id !== session.mailboxId) throw new ApiError("FORBIDDEN", "无权访问该邮箱", 403);
+    if (mailbox.id !== session.mailboxId) throw new ApiError("NOT_FOUND", notFoundMessage, 404);
     const settings = await getSettings(db);
     return { mailbox, viewWindowHours: mailbox.view_window_hours ?? settings.defaultViewWindowHours };
   }
@@ -171,7 +173,7 @@ export async function getMailboxAccess(
     .prepare("SELECT id FROM user_mailboxes WHERE mailbox_id = ? AND user_id = ?")
     .bind(mailbox.id, session.userId)
     .first<{ id: number }>();
-  if (binding === null) throw new ApiError("FORBIDDEN", "无权访问该邮箱", 403);
+  if (binding === null) throw new ApiError("NOT_FOUND", notFoundMessage, 404);
   return { mailbox, viewWindowHours: null };
 }
 

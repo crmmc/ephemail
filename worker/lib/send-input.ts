@@ -3,6 +3,8 @@ import { ValidationError, parseIdParam, parseIntParam, validateEmail } from "./v
 export const DEFAULT_SENT_PAGE_LIMIT = 50;
 export const MAX_SENT_PAGE_LIMIT = 200;
 export const MAX_BATCH_SEND_ITEMS = 50;
+// 发信正文（HTML）可以很大，发信接口单独放宽请求体上限。
+export const SEND_BODY_MAX_BYTES = 4 * 1024 * 1024;
 
 export interface SentListQuery {
   mailbox: string;

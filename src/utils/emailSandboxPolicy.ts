@@ -21,6 +21,8 @@ export const DANGEROUS_TAG_NAMES = [
   "source",
   "track",
   "template",
+  // 脚本关闭时内容按标记解析，重新解析时 </noscript> 会提前闭合，把后面的文本变成真实元素。
+  "noscript",
 ] as const;
 
 export const DANGEROUS_TAGS = DANGEROUS_TAG_NAMES.join(", ");

@@ -93,7 +93,7 @@ export function useUserDrawer(user: User) {
   const confirmUnbind = async (target: ManagedMailbox) => {
     try {
       await unbindMutation.mutateAsync({ userId: user.id, mailboxId: target.id });
-      showToast("已解绑（邮箱和邮件保留，变回无主邮箱）");
+      showToast("已解绑，邮箱变回无主，密码与转发已清除");
     } catch (err) {
       showToast(errorMessage(err, "解绑失败"));
     }

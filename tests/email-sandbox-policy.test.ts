@@ -38,6 +38,7 @@ test("isDangerousTag matches dangerous tags case-insensitively", () => {
     "source",
     "track",
     "template",
+    "noscript",
   ];
   for (const tag of tags) {
     assert.equal(isDangerousTag(tag), true, tag);

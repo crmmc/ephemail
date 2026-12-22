@@ -7,21 +7,21 @@ import {
   type ProviderBases,
   type ProviderKeys,
 } from "../email/providers/index.ts";
-import { selectKeyForDomain, type ProviderName, type SendPayloadInput } from "../email/providers/shared.ts";
+import { selectKeyForDomain, type SendPayloadInput } from "../email/providers/shared.ts";
 import type { SessionContext, UserSession } from "../types.ts";
 import { ApiError } from "./errors.ts";
 import { findMailboxByAddress, getMailboxAccess } from "./mailboxes.ts";
 import type { SendInput } from "./send-input.ts";
+import { insertInput, persistBatchSent, type BatchSendResultItem } from "./sent-batch.ts";
 import {
-  buildSentPreview,
   insertSentEmail,
   loadAccessibleSent,
   mapSentDetail,
   updateSentRecord,
   type SentDetail,
   type SentRow,
-  type SentStatus,
 } from "./sent.ts";
+import { consumeSendQuota, refundSendQuota } from "./usage.ts";
 
 export interface SendEnv {
   RESEND_API_KEY?: string;
@@ -30,14 +30,6 @@ export interface SendEnv {
   RESEND_API_BASE_URL?: string;
   SENDFLARE_API_BASE_URL?: string;
   CYBERPERSONS_API_BASE_URL?: string;
-}
-
-export interface BatchSendResultItem {
-  index: number;
-  success: boolean;
-  sent?: SentDetail;
-  providerMessageId?: string | null;
-  error?: string;
 }
 
 export function providerKeysFromEnv(env: SendEnv): ProviderKeys {
@@ -100,33 +92,6 @@ function mapSendError(error: unknown, mailboxId: number | null): ApiError {
   return new ApiError("INTERNAL_ERROR", "邮件发送失败", 500);
 }
 
-function insertInput(
-  session: UserSession,
-  input: SendInput,
-  mailboxId: number | null,
-  provider: ProviderName,
-  providerMessageId: string | null,
-  createdAt: number,
-) {
-  const status: SentStatus = input.scheduledAt !== null ? "queued" : "delivered";
-  return {
-    userId: session.userId,
-    mailboxId,
-    provider,
-    providerMessageId,
-    fromName: input.fromName,
-    fromAddr: input.from,
-    toAddrs: input.to.join(", "),
-    subject: input.subject,
-    preview: buildSentPreview(input.text, input.html),
-    html: input.html,
-    text: input.text,
-    status,
-    scheduledAt: input.scheduledAt,
-    createdAt,
-  };
-}
-
 export async function sendSingleEmail(
   db: D1Database,
   env: SendEnv,
@@ -136,6 +101,7 @@ export async function sendSingleEmail(
 ): Promise<{ sent: SentDetail; providerMessageId: string | null }> {
   const user = requireSendPermission(session);
   const mailboxId = await resolveSenderMailbox(db, user, input.from);
+  const quotaConsumed = await consumeSendQuota(db, user, 1);
   let result: AutoSendResult;
   try {
     result = await sendEmailAuto(
@@ -145,6 +111,7 @@ export async function sendSingleEmail(
       providerBasesFromEnv(env),
     );
   } catch (error) {
+    if (quotaConsumed) await refundSendQuota(db, user.userId, 1);
     throw mapSendError(error, mailboxId);
   }
   const sent = await insertSentEmail(
@@ -167,36 +134,17 @@ export async function sendBatchEmails(
   for (const input of inputs) {
     mailboxIds.push(await resolveSenderMailbox(db, user, input.from));
   }
+  const quotaConsumed = await consumeSendQuota(db, user, inputs.length);
   const outcomes = await sendBatchAuto(
     providerKeysFromEnv(env),
     inputs.map(toProviderPayload),
     fetchImpl,
     providerBasesFromEnv(env),
   );
-  const results: BatchSendResultItem[] = [];
-  const now = Date.now();
-  for (let index = 0; index < inputs.length; index += 1) {
-    const input = inputs[index];
-    const mailboxId = mailboxIds[index] ?? null;
-    const outcome = outcomes[index];
-    if (!outcome.ok) {
-      console.error("send_email_failed", { mailboxId, message: outcome.error, batch: true });
-      results.push({ index, success: false, error: outcome.error });
-      continue;
-    }
-    const sent = await insertSentEmail(
-      db,
-      insertInput(user, input, mailboxId, outcome.provider, outcome.id, now),
-    );
-    console.warn("send_email_succeeded", {
-      sentId: sent.id,
-      mailboxId,
-      provider: sent.provider,
-      status: sent.status,
-      batch: true,
-    });
-    results.push({ index, success: true, sent, providerMessageId: outcome.id });
-  }
+  const results = await persistBatchSent(db, user, inputs, mailboxIds, outcomes, Date.now());
+  // 只退渠道未受理的封；写库失败但已发出的封记为 success，不退。
+  const failedCount = results.filter((entry) => !entry.success).length;
+  if (quotaConsumed && failedCount > 0) await refundSendQuota(db, user.userId, failedCount);
   return { results };
 }
 

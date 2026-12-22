@@ -75,8 +75,10 @@ export function useUpdateUser(): UseMutationResult<UserResponse, Error, UpdateUs
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ id, patch }: UpdateUserVariables) => api.patch<UserResponse>(`/api/users/${id}`, patch),
-    onSuccess: async () => {
+    // 改密会让后端删掉该用户的全部 API 密钥，列表要跟着重拉。
+    onSuccess: async (_data, { patch }) => {
       await invalidateUserData(queryClient);
+      if (patch.password !== undefined) await queryClient.invalidateQueries({ queryKey: ["api-keys"] });
     },
   });
 }

@@ -72,8 +72,19 @@ test("generateLocal is deterministic with injected rng", () => {
 
 test("randomPersonName appends a three-character suffix", () => {
   const name = randomPersonName(createRng(7));
-  assert.match(name, /^[a-z]+(\.[a-z]+)?\.[a-z0-9]{3}$/);
-  assert.equal(randomPersonName(() => 0), `mika.${generateLocal(3, () => 0)}`);
+  assert.match(name, /^[a-z]+[a-z0-9]{3}$/);
+  assert.equal(randomPersonName(() => 0), `mika${generateLocal(3, () => 0)}`);
+});
+
+test("randomPersonName never emits a dot for any name in the table", () => {
+  for (let index = 0; index < 8; index += 1) {
+    const fixed = (index + 0.5) / 8;
+    const name = randomPersonName(() => fixed);
+    assert.equal(name.includes("."), false, name);
+    assert.equal(name.includes("+"), false, name);
+    assert.equal(name.includes("-"), false, name);
+    assert.match(name, /^[a-z]+[a-z0-9]{3}$/);
+  }
 });
 
 test("generateCandidates creates unique random candidates and normalizes domain", () => {
@@ -168,7 +179,19 @@ test("generateCandidates custom mode validates local part and existing address",
     customLocal: "bad name!",
     existing: new Set(),
   });
-  assert.deepEqual(invalid, { list: [], error: "用户名仅支持字母、数字、. _ -" });
+  assert.deepEqual(invalid, { list: [], error: "用户名仅支持字母、数字、_" });
+
+  for (const customLocal of ["a.b", "a+b", "a-b", "alice.chen"]) {
+    const separated = generateCandidates({
+      domain: "example.com",
+      mode: "custom",
+      length: 8,
+      count: 6,
+      customLocal,
+      existing: new Set(),
+    });
+    assert.deepEqual(separated, { list: [], error: "用户名仅支持字母、数字、_" }, customLocal);
+  }
 
   const taken = generateCandidates({
     domain: "example.com",
@@ -205,7 +228,7 @@ test("generateCandidates name mode uses person names and avoids duplicates", () 
   assert.equal(result.list.length, 5);
   assert.equal(new Set(result.list).size, 5);
   for (const address of result.list) {
-    assert.match(address, /^[a-z]+(\.[a-z]+)?\.[a-z0-9]{3}@example\.com$/);
+    assert.match(address, /^[a-z]+[a-z0-9]{3}@example\.com$/);
   }
 });
 

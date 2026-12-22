@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTestApp, loginAs } from "./harness/app.ts";
-import { TEST_PASSWORD, apiOk, apiRequest, assertError, dbFirst, dbValue, seedMailbox } from "./harness/mailboxes.ts";
+import { TEST_MAILBOX_PASSWORD, TEST_PASSWORD, apiOk, apiRequest, assertError, dbFirst, dbValue, seedMailbox } from "./harness/mailboxes.ts";
 import { jsonResponse, seedSent, setupSending, withGlobalFetch } from "./harness/send.ts";
 
 test("POST /api/send enforces permissions, sender ownership and input validation", async () => {
@@ -11,11 +11,15 @@ test("POST /api/send enforces permissions, sender ownership and input validation
   assertError(await apiRequest(bob, "POST", "/api/send", {}), 403, "FORBIDDEN");
   const valid = { from: "bob@example.com", to: "to@example.net", subject: "Hi", text: "body" };
   assertError(await apiRequest(bob, "POST", "/api/send", valid), 403, "FORBIDDEN");
-  const mailboxUser = await loginAs(env, "alice@example.com", "alice@example.com");
+  const mailboxUser = await loginAs(env, "alice@example.com", TEST_MAILBOX_PASSWORD);
   assertError(await apiRequest(mailboxUser, "POST", "/api/send", { ...valid, from: "alice@example.com" }), 403, "FORBIDDEN");
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
-  assertError(await apiRequest(alice, "POST", "/api/send", { ...valid, from: "bob@example.com" }), 403, "FORBIDDEN");
-  assertError(await apiRequest(alice, "POST", "/api/send", { ...valid, from: "none@example.com" }), 404, "NOT_FOUND");
+  // 以他人邮箱为发件人与以不存在的邮箱为发件人返回同一个 404。
+  const foreignSender = await apiRequest(alice, "POST", "/api/send", { ...valid, from: "bob@example.com" });
+  const missingSender = await apiRequest(alice, "POST", "/api/send", { ...valid, from: "none@example.com" });
+  assertError(foreignSender, 404, "NOT_FOUND");
+  assertError(missingSender, 404, "NOT_FOUND");
+  assert.deepEqual(foreignSender.body, missingSender.body);
   assertError(await apiRequest(alice, "POST", "/api/send", []), 400, "VALIDATION_ERROR");
   const invalidBodies = [
     {}, { ...valid, from: "bad" }, { ...valid, from: 1 }, { ...valid, to: "" }, { ...valid, to: [] }, { ...valid, to: "bad" },
@@ -154,7 +158,7 @@ test("POST /api/send/batch validates count/from and returns per-item results", a
       const denied = await apiRequest(alice, "POST", "/api/send/batch", {
         items: [item("alice@example.com", "one"), item("bob@example.com", "two")],
       });
-      assertError(denied, 403, "FORBIDDEN");
+      assertError(denied, 404, "NOT_FOUND");
       assert.equal(calls.length, 0);
 
       const response = await apiOk<any>(alice, "POST", "/api/send/batch", {
@@ -211,7 +215,7 @@ test("GET/DELETE /api/sent paginate by cursor and isolate mailbox owners", async
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
   const bob = await loginAs(env, "bob", TEST_PASSWORD);
   const admin = await loginAs(env, "admin", TEST_PASSWORD);
-  const mailboxUser = await loginAs(env, "alice@example.com", "alice@example.com");
+  const mailboxUser = await loginAs(env, "alice@example.com", TEST_MAILBOX_PASSWORD);
 
   const pageOne = await apiOk<any>(alice, "GET", "/api/sent?mailbox=alice@example.com&limit=2");
   assert.deepEqual(pageOne.items.map((entry: any) => entry.id), [s3, s2]);
@@ -228,9 +232,13 @@ test("GET/DELETE /api/sent paginate by cursor and isolate mailbox owners", async
     "", "mailbox=bad", "mailbox=alice@example.com&limit=0", "mailbox=alice@example.com&limit=201",
     "mailbox=alice@example.com&cursor=abc", "mailbox=alice@example.com&cursor=0",
   ]) assertError(await apiRequest(alice, "GET", `/api/sent?${query}`), 400, "VALIDATION_ERROR");
-  assertError(await apiRequest(alice, "GET", "/api/sent?mailbox=bob@example.com"), 403, "FORBIDDEN");
-  assertError(await apiRequest(alice, "GET", "/api/sent?mailbox=missing@example.com"), 404, "NOT_FOUND");
-  assertError(await apiRequest(admin, "GET", "/api/sent?mailbox=alice@example.com"), 403, "FORBIDDEN");
+  // 发件箱列表：他人邮箱与不存在的邮箱返回同一个 404；单邮箱会话没有发件箱，角色不足仍是 403。
+  const foreignSent = await apiRequest(alice, "GET", "/api/sent?mailbox=bob@example.com");
+  const missingSent = await apiRequest(alice, "GET", "/api/sent?mailbox=missing@example.com");
+  assertError(foreignSent, 404, "NOT_FOUND");
+  assertError(missingSent, 404, "NOT_FOUND");
+  assert.deepEqual(foreignSent.body, missingSent.body);
+  assertError(await apiRequest(admin, "GET", "/api/sent?mailbox=alice@example.com"), 404, "NOT_FOUND");
   assertError(await apiRequest(createTestApp(env), "GET", "/api/sent?mailbox=alice@example.com"), 401, "UNAUTHORIZED");
   assertError(await apiRequest(mailboxUser, "GET", "/api/sent?mailbox=alice@example.com"), 403, "FORBIDDEN");
   const adminList = await apiOk<any>(admin, "GET", "/api/sent?mailbox=admin@example.com");

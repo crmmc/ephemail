@@ -77,7 +77,8 @@ async function loadAccessibleMessage(
     .first<MessageRow>();
   if (message === null) throw new ApiError("NOT_FOUND", "邮件不存在", 404);
 
-  const access = await getMailboxAccess(db, session, message.mailbox_id);
+  // 邮箱不可访问时也报「邮件不存在」，与邮件 id 不存在的响应完全一致。
+  const access = await getMailboxAccess(db, session, message.mailbox_id, "邮件不存在");
   const cutoff = viewWindowCutoff(access.viewWindowHours, nowMs);
   if (cutoff !== null && message.received_at < cutoff) {
     throw new ApiError("NOT_FOUND", "邮件不存在", 404);

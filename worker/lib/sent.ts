@@ -1,6 +1,7 @@
 import type { ProviderName } from "../email/providers/shared.ts";
 import type { SessionContext } from "../types.ts";
 import { ApiError } from "./errors.ts";
+import { htmlToText } from "./html-text.ts";
 import { getMailboxAccess } from "./mailboxes.ts";
 import type { SentListQuery } from "./send-input.ts";
 
@@ -83,7 +84,7 @@ function mapProvider(value: string): ProviderName {
 }
 
 export function buildSentPreview(text: string | null, html: string | null): string {
-  const source = text !== null && text.trim() !== "" ? text : (html ?? "").replace(/<[^>]*>/g, " ");
+  const source = text !== null && text.trim() !== "" ? text : htmlToText(html ?? "");
   const normalized = source.replace(/\s+/g, " ").trim();
   return normalized.length > PREVIEW_MAX_LENGTH ? normalized.slice(0, PREVIEW_MAX_LENGTH) : normalized;
 }

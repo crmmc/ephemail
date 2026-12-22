@@ -3,7 +3,26 @@ import { hashPassword } from "./crypto.ts";
 import { ApiError } from "./errors.ts";
 import type { BindingPatch, MailboxMetadataPatch } from "./mailbox-input.ts";
 import { loadManagedMailbox } from "./mailbox-queries.ts";
-import { resolveMailboxManageAccess, resolveOwnMailboxBinding, type ManagedMailbox } from "./mailboxes.ts";
+import {
+  SQL_IN_CHUNK_SIZE,
+  chunkArray,
+  placeholders,
+  resolveMailboxManageAccess,
+  resolveOwnMailboxBinding,
+  type ManagedMailbox,
+} from "./mailboxes.ts";
+
+const MAILBOX_ACCESS_REVOKED_SQL =
+  "can_login = 0, password_hash = NULL, forward_to = NULL, auth_version = auth_version + 1";
+
+/** 归属被移除或转移时撤销邮箱级访问（密码、已签发会话、转发一起失效）；只生成语句，由调用方放进自己的 db.batch。 */
+export function revokeMailboxAccessStatements(db: D1Database, ids: readonly number[]): D1PreparedStatement[] {
+  return chunkArray(ids, SQL_IN_CHUNK_SIZE).map((chunk) =>
+    db
+      .prepare(`UPDATE mailboxes SET ${MAILBOX_ACCESS_REVOKED_SQL} WHERE id IN (${placeholders(chunk.length)})`)
+      .bind(...chunk),
+  );
+}
 
 export async function updateMailboxMetadata(
   db: D1Database,
@@ -12,7 +31,10 @@ export async function updateMailboxMetadata(
   patch: MailboxMetadataPatch,
 ): Promise<ManagedMailbox> {
   if (session.role === "mailbox") throw new ApiError("FORBIDDEN", "无权管理邮箱", 403);
-  await resolveMailboxManageAccess(db, session, mailboxId);
+  const mailbox = await resolveMailboxManageAccess(db, session, mailboxId);
+  if (patch.canLogin === true && mailbox.password_hash === null) {
+    throw new ApiError("PASSWORD_REQUIRED", "请先为邮箱设置密码再开启登录", 400);
+  }
 
   const sets: string[] = [];
   const params: unknown[] = [];
@@ -63,8 +85,9 @@ export async function resetMailboxPassword(
 ): Promise<void> {
   if (session.role === "mailbox") throw new ApiError("FORBIDDEN", "无权管理邮箱", 403);
   await resolveMailboxManageAccess(db, session, mailboxId);
+  // 重置即清除密码：未设密码的邮箱不能登录，所以同时关闭 can_login。
   await db
-    .prepare("UPDATE mailboxes SET password_hash = NULL, auth_version = auth_version + 1 WHERE id = ?")
+    .prepare("UPDATE mailboxes SET password_hash = NULL, can_login = 0, auth_version = auth_version + 1 WHERE id = ?")
     .bind(mailboxId)
     .run();
 }

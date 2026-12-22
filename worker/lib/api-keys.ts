@@ -30,6 +30,7 @@ interface ApiKeyRow {
 }
 
 const MAX_API_KEY_NAME_LENGTH = 100;
+export const MAX_API_KEYS_PER_USER = 10;
 const API_KEY_SELECT =
   "SELECT k.id, k.name, k.key_prefix, k.created_at, k.last_used_at, u.username AS owner_username " +
   "FROM api_keys k JOIN users u ON u.id = k.user_id ";
@@ -80,13 +81,17 @@ export async function createApiKey(
   const keyHash = await hashApiKey(fullKey);
   const prefix = apiKeyPrefix(fullKey);
   const now = Date.now();
+  // 数量判断放进同一条 INSERT，避免并发请求绕过上限。
   const result = await db
     .prepare(
       "INSERT INTO api_keys (user_id, name, key_prefix, key_hash, created_at, last_used_at) " +
-        "VALUES (?, ?, ?, ?, ?, NULL)",
+        "SELECT ?, ?, ?, ?, ?, NULL WHERE (SELECT COUNT(*) FROM api_keys WHERE user_id = ?) < ?",
     )
-    .bind(session.userId, name, prefix, keyHash, now)
+    .bind(session.userId, name, prefix, keyHash, now, session.userId, MAX_API_KEYS_PER_USER)
     .run();
+  if (result.meta.changes === 0) {
+    throw new ApiError("CONFLICT", `每个用户最多创建 ${MAX_API_KEYS_PER_USER} 个 API 密钥`, 409);
+  }
   return { id: result.meta.last_row_id, name, prefix, key: fullKey, createdAt: now };
 }
 

@@ -91,6 +91,7 @@ export default function MailboxesTable({
                   <span className={`badge ${mailbox.canLogin ? "badge-ok" : "badge-muted"}`}>
                     {mailbox.canLogin ? "可登录" : "禁止登录"}
                   </span>
+                  {mailbox.passwordIsDefault && <span className="badge badge-warn">未设密码</span>}
                 </td>
                 <td>
                   {mailbox.forwardTo

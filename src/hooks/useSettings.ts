@@ -10,6 +10,10 @@ export const DEFAULT_SETTINGS: Settings = {
   apiKeyRateLimitPerMinute: 120,
   defaultViewWindowHours: 24,
   sessionExpireDays: 7,
+  maxMailboxes: 10000,
+  maxInboundPerMinuteGlobal: 600,
+  maxSendPerMinutePerUser: 100,
+  maxSendPerDayPerUser: 500,
 };
 
 export function useSettings(enabled = true): UseQueryResult<Settings, Error> {

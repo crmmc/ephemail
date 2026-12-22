@@ -7,16 +7,16 @@ import {
   type ClaimData, type DomainsData, type EmailDetailView, type EmailListData, type MailboxOwnView, type WaitData,
 } from "./harness/apiv1.ts";
 import { RAW_EML, deletedKeys, seedMessage, setCounts } from "./harness/emails.ts";
-import { apiRequest, assertError, dbValue, seedMailbox } from "./harness/mailboxes.ts";
+import { TEST_MAILBOX_PASSWORD, apiRequest, assertError, dbValue, seedMailbox } from "./harness/mailboxes.ts";
 import { parseV1WaitQuery } from "../worker/lib/v1-input.ts";
 
 test("API key auth accepts Bearer and X-API-Key only and rejects cookies and revoked keys", async () => {
   const { env, app } = await setupV1();
-  const alice = await seedUserMailbox(env, "alice", "alice@example.com", { canLogin: true });
+  const alice = await seedUserMailbox(env, "alice", "alice@example.com", { canLogin: true, password: TEST_MAILBOX_PASSWORD });
   assertError(await v1Fetch(app, "GET", "/api/v1/domains", null), 401, "UNAUTHORIZED");
   assertError(await v1Fetch(app, "GET", "/api/v1/domains", "fm_invalid"), 401, "UNAUTHORIZED");
   assertError(await v1Fetch(app, "GET", "/api/v1/domains", null, { headers: { authorization: "Basic abc" } }), 401, "UNAUTHORIZED");
-  const mailboxApp = await loginAs(env, "alice@example.com", "alice@example.com");
+  const mailboxApp = await loginAs(env, "alice@example.com", TEST_MAILBOX_PASSWORD);
   assertError(await apiRequest(mailboxApp, "GET", "/api/v1/domains"), 401, "UNAUTHORIZED");
   assert.equal((await v1Fetch(app, "GET", "/api/v1/domains", alice.key)).status, 200);
   await env.TEMP_MAIL_DB.prepare("DELETE FROM api_keys WHERE id = ?").bind(alice.keyId).run();
@@ -74,10 +74,11 @@ test("POST /api/v1/mailboxes random mode validates input and enforces quota per 
   assert.equal(await countWhere(env, "user_mailboxes", "user_id", alice.id), 2);
 });
 
-test("POST /api/v1/mailboxes custom mode reports per-item statuses and resolves concurrent claims once", async () => {
+test("POST /api/v1/mailboxes custom mode reports per-item statuses and only admin keys claim unowned mailboxes", async () => {
   const { env, app } = await setupV1();
   const alice = await seedUserKey(env, "alice", { mailboxLimit: 10 });
   const bob = await seedUserKey(env, "bob");
+  const admin = await seedUserKey(env, "admin", { role: "admin" });
   const freeId = await seedMailbox(env, "free@example.com");
   await seedMailbox(env, "own@example.com", { ownerId: alice.id });
   await seedMailbox(env, "bobmail@example.com", { ownerId: bob.id });
@@ -85,13 +86,13 @@ test("POST /api/v1/mailboxes custom mode reports per-item statuses and resolves 
     mode: "custom", locals: [" Own ", "free", "bobmail", "brandnew", "brandnew"], domain: "example.com",
   });
   assert.deepEqual(data.results.map((item) => [item.address, item.success, item.status]), [
-    ["own@example.com", true, "exists"], ["free@example.com", true, "claimed"], ["bobmail@example.com", false, "failed"],
+    ["own@example.com", true, "exists"], ["free@example.com", false, "failed"], ["bobmail@example.com", false, "failed"],
     ["brandnew@example.com", true, "created"], ["brandnew@example.com", true, "exists"],
   ]);
-  assert.deepEqual([data.createdCount, data.failedCount], [4, 1]);
-  assert.deepEqual([data.results[1].mailboxId, data.results[2].error], [freeId, "邮箱已属于其他用户"]);
-  assert.equal(await dbValue(env, "SELECT user_id FROM user_mailboxes WHERE mailbox_id = ?", freeId), alice.id);
-  assert.equal(await countWhere(env, "user_mailboxes", "user_id", alice.id), 3);
+  assert.deepEqual([data.createdCount, data.failedCount], [3, 2]);
+  assert.deepEqual([data.results[1].error, "mailboxId" in data.results[1], data.results[2].error], ["邮箱已存在且无主，请联系管理员分配", false, "邮箱已属于其他用户"]);
+  assert.equal(await countWhere(env, "user_mailboxes", "mailbox_id", freeId), 0);
+  assert.equal(await countWhere(env, "user_mailboxes", "user_id", alice.id), 2);
   const invalid = [
     { mode: "custom" }, { mode: "custom", locals: [] }, { mode: "custom", locals: "a" }, { mode: "custom", locals: [1] },
     { mode: "custom", locals: Array.from({ length: 51 }, (_, index) => `l${index}`) }, { mode: "custom", locals: ["a"], domain: "other.org" },
@@ -104,9 +105,15 @@ test("POST /api/v1/mailboxes custom mode reports per-item statuses and resolves 
     v1Fetch<ClaimData>(app, "POST", "/api/v1/mailboxes", bob.key, { json: { mode: "custom", locals: ["race"] } }),
   ]);
   const raceItems = race.flatMap((response) => (response.body.ok ? response.body.data.results : []));
-  assert.equal(raceItems.filter((item) => item.status === "claimed").length, 1);
-  assert.equal(raceItems.filter((item) => item.status === "failed" && item.error === "邮箱已属于其他用户").length, 1);
-  assert.equal(await countWhere(env, "user_mailboxes", "mailbox_id", raceId), 1);
+  assert.deepEqual(raceItems.map((item) => [item.success, item.error]), [
+    [false, "邮箱已存在且无主，请联系管理员分配"], [false, "邮箱已存在且无主，请联系管理员分配"],
+  ]);
+  assert.equal(await countWhere(env, "user_mailboxes", "mailbox_id", raceId), 0);
+  const claimed = await v1Ok<ClaimData>(app, "POST", "/api/v1/mailboxes", admin.key, { mode: "custom", locals: ["free", "race"], domain: "example.com" });
+  assert.deepEqual(claimed.results.map((item) => [item.address, item.success, item.status, item.mailboxId]), [
+    ["free@example.com", true, "claimed", freeId], ["race@example.com", true, "claimed", raceId],
+  ]);
+  assert.deepEqual([await dbValue(env, "SELECT user_id FROM user_mailboxes WHERE mailbox_id = ?", freeId), await dbValue(env, "SELECT user_id FROM user_mailboxes WHERE mailbox_id = ?", raceId)], [admin.id, admin.id]);
 });
 
 test("DELETE /api/v1/mailboxes removes only the owner's mailbox with messages and R2 objects", async () => {
@@ -122,9 +129,9 @@ test("DELETE /api/v1/mailboxes removes only the owner's mailbox with messages an
   await seedMessage(env, bob.mailboxId, { key: keys[2] });
   const base = "/api/v1/mailboxes";
   const cases = [
-    [`${base}?address=bob@example.com`, alice.key, 403, "FORBIDDEN"], [`${base}?address=unowned@example.com`, alice.key, 403, "FORBIDDEN"],
+    [`${base}?address=bob@example.com`, alice.key, 404, "NOT_FOUND"], [`${base}?address=unowned@example.com`, alice.key, 404, "NOT_FOUND"],
     [`${base}?address=missing@example.com`, alice.key, 404, "NOT_FOUND"], [`${base}?address=bad`, alice.key, 400, "VALIDATION_ERROR"],
-    [base, alice.key, 400, "VALIDATION_ERROR"], [`${base}?address=mine@example.com`, admin.key, 403, "FORBIDDEN"],
+    [base, alice.key, 400, "VALIDATION_ERROR"], [`${base}?address=mine@example.com`, admin.key, 404, "NOT_FOUND"],
   ] as const;
   for (const [path, key, status, code] of cases) assertError(await v1Fetch(app, "DELETE", path, key), status, code);
   env.MAIL_EML.clearOps();
@@ -157,9 +164,12 @@ test("GET /api/v1/emails uses id cursors, default limit 20, and never writes is_
   assert.deepEqual(latestTwo.items.map((item) => item.id), [ids[19], ids[20]]);
   const badQueries = ["", "mailbox=bad", "mailbox=alice@example.com&limit=0", "mailbox=alice@example.com&limit=101", "mailbox=alice@example.com&after_id=abc"];
   for (const query of badQueries) assertError(await v1Fetch(app, "GET", `/api/v1/emails?${query}`, alice.key), 400, "VALIDATION_ERROR");
-  assertError(await v1Fetch(app, "GET", "/api/v1/emails?mailbox=bob@example.com", alice.key), 403, "FORBIDDEN");
-  assertError(await v1Fetch(app, "GET", "/api/v1/emails?mailbox=alice@example.com", bob.key), 403, "FORBIDDEN");
-  assertError(await v1Fetch(app, "GET", "/api/v1/emails?mailbox=missing@example.com", alice.key), 404, "NOT_FOUND");
+  const foreignMailbox = await v1Fetch(app, "GET", "/api/v1/emails?mailbox=bob@example.com", alice.key);
+  const missingMailbox = await v1Fetch(app, "GET", "/api/v1/emails?mailbox=missing@example.com", alice.key);
+  assertError(foreignMailbox, 404, "NOT_FOUND");
+  assertError(missingMailbox, 404, "NOT_FOUND");
+  assert.deepEqual(foreignMailbox.body, missingMailbox.body);
+  assertError(await v1Fetch(app, "GET", "/api/v1/emails?mailbox=alice@example.com", bob.key), 404, "NOT_FOUND");
   const readCount = await dbValue(env, "SELECT COUNT(*) AS total FROM messages WHERE mailbox_id = ? AND is_read = 1", alice.mailboxId);
   const unread = await dbValue(env, "SELECT unread_count FROM mailboxes WHERE id = ?", alice.mailboxId);
   assert.deepEqual([await countWhere(env, "messages", "mailbox_id", alice.mailboxId), readCount, unread], [21, 0, 21]);
@@ -184,8 +194,8 @@ test("GET /api/v1/emails/:id and raw serve detail without marking read and encod
   assert.deepEqual(raw.body, { ok: true, data: { filename: `${messageId}.eml`, contentType: "message/rfc822", contentBase64: contents } });
   const state = [await dbValue(env, "SELECT is_read FROM messages WHERE id = ?", messageId), await dbValue(env, "SELECT unread_count FROM mailboxes WHERE id = ?", alice.mailboxId)];
   assert.deepEqual(state, [0, 3]);
-  assertError(await v1Fetch(app, "GET", `/api/v1/emails/${messageId}`, bob.key), 403, "FORBIDDEN");
-  assertError(await v1Fetch(app, "GET", `/api/v1/emails/${messageId}/raw`, bob.key), 403, "FORBIDDEN");
+  assertError(await v1Fetch(app, "GET", `/api/v1/emails/${messageId}`, bob.key), 404, "NOT_FOUND");
+  assertError(await v1Fetch(app, "GET", `/api/v1/emails/${messageId}/raw`, bob.key), 404, "NOT_FOUND");
   assertError(await v1Fetch(app, "GET", `/api/v1/emails/${missing}/raw`, alice.key), 404, "NOT_FOUND");
   assertError(await v1Fetch(app, "GET", `/api/v1/emails/${emptyKey}/raw`, alice.key), 404, "NOT_FOUND");
   assertError(await v1Fetch(app, "GET", "/api/v1/emails/99999", alice.key), 404, "NOT_FOUND");
@@ -209,7 +219,7 @@ test("DELETE /api/v1/emails removes a message or clears a mailbox with R2 cleanu
   assert.deepEqual(await v1Ok(app, "DELETE", `/api/v1/emails/${first}`, alice.key), { deleted: true });
   assert.deepEqual(deletedKeys(app), [keys[0]]);
   assert.deepEqual(await mailboxCounts(env, alice.mailboxId), [2, 1]);
-  assertError(await v1Fetch(app, "DELETE", `/api/v1/emails/${bobMessage}`, alice.key), 403, "FORBIDDEN");
+  assertError(await v1Fetch(app, "DELETE", `/api/v1/emails/${bobMessage}`, alice.key), 404, "NOT_FOUND");
   assertError(await v1Fetch(app, "DELETE", "/api/v1/emails/99999", alice.key), 404, "NOT_FOUND");
   assertError(await v1Fetch(app, "DELETE", "/api/v1/emails/abc", alice.key), 400, "VALIDATION_ERROR");
   env.MAIL_EML.clearOps();
@@ -218,7 +228,7 @@ test("DELETE /api/v1/emails removes a message or clears a mailbox with R2 cleanu
   assert.deepEqual(deletedKeys(app), [keys[1]]);
   const remaining = [await mailboxCounts(env, alice.mailboxId), await countWhere(env, "messages", "mailbox_id", alice.mailboxId), env.MAIL_EML.has(keys[2])];
   assert.deepEqual(remaining, [[0, 0], 0, true]);
-  assertError(await v1Fetch(app, "DELETE", "/api/v1/emails?mailbox=bob@example.com", alice.key), 403, "FORBIDDEN");
+  assertError(await v1Fetch(app, "DELETE", "/api/v1/emails?mailbox=bob@example.com", alice.key), 404, "NOT_FOUND");
   assertError(await v1Fetch(app, "DELETE", "/api/v1/emails", alice.key), 400, "VALIDATION_ERROR");
   assertError(await v1Fetch(app, "DELETE", "/api/v1/emails?mailbox=missing@example.com", alice.key), 404, "NOT_FOUND");
 });
@@ -233,18 +243,22 @@ test("admin API keys only reach admin-bound mailboxes and have no admin endpoint
   assert.deepEqual(boxes.mailboxes.map((item) => item.address), ["root@example.com"]);
   const ownDetail = await v1Ok<{ email: EmailDetailView }>(app, "GET", `/api/v1/emails/${rootMessage}`, admin.key);
   assert.equal(ownDetail.email.id, rootMessage);
-  const forbidden = [
+  const foreign = [
     ["GET", "/api/v1/emails?mailbox=alice@example.com"], ["GET", `/api/v1/emails/${aliceMessage}`],
     ["GET", `/api/v1/emails/${aliceMessage}/raw`], ["DELETE", `/api/v1/emails/${aliceMessage}`],
     ["DELETE", "/api/v1/emails?mailbox=alice@example.com"], ["DELETE", "/api/v1/mailboxes?address=alice@example.com"],
   ] as const;
-  for (const [method, path] of forbidden) assertError(await v1Fetch(app, method, path, admin.key), 403, "FORBIDDEN");
+  for (const [method, path] of foreign) assertError(await v1Fetch(app, method, path, admin.key), 404, "NOT_FOUND");
+  const foreignMessage = await v1Fetch(app, "GET", `/api/v1/emails/${aliceMessage}`, admin.key);
+  const missingMessage = await v1Fetch(app, "GET", "/api/v1/emails/99999", admin.key);
+  assertError(missingMessage, 404, "NOT_FOUND");
+  assert.deepEqual(foreignMessage.body, missingMessage.body);
   assertError(await v1Fetch(app, "GET", "/api/v1/users", admin.key), 404, "NOT_FOUND");
   assertError(await v1Fetch(app, "GET", "/api/v1/settings", admin.key), 404, "NOT_FOUND");
   for (const path of ["/api/users", "/api/settings", "/api/api-keys"]) assertError(await jsonRequest(app, path, { headers: { authorization: `Bearer ${admin.key}` } }), 401, "UNAUTHORIZED");
 });
 
-test("GET /api/v1/wait returns new mail early and times out with an empty result", async () => {
+test("GET /api/v1/wait polls every 2 seconds, returns new mail early, and times out with an empty result", async () => {
   const { env, app } = await setupV1();
   const alice = await seedUserMailbox(env, "alice", "alice@example.com");
   await seedUserMailbox(env, "bob", "bob@example.com");
@@ -252,12 +266,13 @@ test("GET /api/v1/wait returns new mail early and times out with an empty result
   const second = await seedMessage(env, alice.mailboxId, { subject: "B" });
   const immediate = await v1Ok<WaitData>(app, "GET", "/api/v1/wait?mailbox=alice@example.com", alice.key);
   assert.deepEqual([immediate.items.map((item) => item.id), immediate.nextAfterId, immediate.timedOut], [[first, second], second, false]);
-  setTimeout(() => void seedMessage(env, alice.mailboxId, { subject: "C" }), 150);
+  // 300ms 后到达的新邮件要等到 2 秒轮询点才返回：1 秒间隔会在 1 秒左右返回，这里能区分开。
+  setTimeout(() => void seedMessage(env, alice.mailboxId, { subject: "C" }), 300);
   const startedAt = Date.now();
-  const polled = await v1Ok<WaitData>(app, "GET", `/api/v1/wait?mailbox=alice@example.com&after_id=${second}&timeout=0`, alice.key);
+  const polled = await v1Ok<WaitData>(app, "GET", `/api/v1/wait?mailbox=alice@example.com&after_id=${second}&timeout=5`, alice.key);
   const elapsed = Date.now() - startedAt;
   assert.deepEqual([polled.items.map((item) => item.subject), polled.nextAfterId, polled.timedOut], [["C"], polled.items[0].id, false]);
-  assert.ok(elapsed >= 500 && elapsed < 2_500, `elapsed=${elapsed}`);
+  assert.ok(elapsed >= 1_800 && elapsed < 4_000, `elapsed=${elapsed}`);
   const timedOutAt = Date.now();
   const empty = await v1Ok<WaitData>(app, "GET", `/api/v1/wait?mailbox=alice@example.com&after_id=${polled.nextAfterId}&timeout=1`, alice.key);
   assert.deepEqual([empty.items, empty.nextAfterId, empty.timedOut], [[], polled.nextAfterId, true]);
@@ -267,12 +282,16 @@ test("GET /api/v1/wait returns new mail early and times out with an empty result
   const timeoutFor = (timeout?: string) =>
     parseV1WaitQuery({ mailbox: "alice@example.com", ...(timeout === undefined ? {} : { timeout }) }).timeoutSeconds;
   assert.deepEqual([timeoutFor(), timeoutFor("0"), timeoutFor("3"), timeoutFor("999"), timeoutFor("-5")], [25, 1, 3, 25, 1]);
-  assertError(await v1Fetch(app, "GET", "/api/v1/wait?mailbox=bob@example.com", alice.key), 403, "FORBIDDEN");
+  assertError(await v1Fetch(app, "GET", "/api/v1/wait?mailbox=bob@example.com", alice.key), 404, "NOT_FOUND");
   assertError(await v1Fetch(app, "GET", "/api/v1/wait?mailbox=missing@example.com", alice.key), 404, "NOT_FOUND");
 });
 
 test("API key rate limit returns 429 on the 121st request and uses the configured limit", async () => {
   const { env, app } = await setupV1();
+  // 限流按用户计数且计数器是模块级单例：先用占位用户把本用例的用户 id 推到本文件其他用例没用过的区间。
+  for (let index = 0; index < 30; index += 1) {
+    await env.TEMP_MAIL_DB.prepare("INSERT INTO users (username, password_hash) VALUES (?, 'pad')").bind(`pad-${index}`).run();
+  }
   const alice = await seedUserKey(env, "alice");
   const bob = await seedUserKey(env, "bob");
   for (let request = 1; request <= 120; request += 1) assert.equal((await v1Fetch<DomainsData>(app, "GET", "/api/v1/domains", alice.key)).status, 200, `request ${request}`);

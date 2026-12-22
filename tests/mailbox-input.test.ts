@@ -84,6 +84,24 @@ test("parsePastedAddresses rejects domains outside MAIL_DOMAIN", () => {
   assert.equal(noDomains.invalid.length, 1);
 });
 
+test("parsePastedAddresses marks local parts containing dot, plus or hyphen as invalid", () => {
+  const result = parsePastedAddresses(
+    "a.b@example.com, c+d@MAIL.EXAMPLE.COM, e-f@example.com, ok_name@example.com",
+    { domains: DOMAINS },
+  );
+  assert.deepEqual(result.addresses, ["ok_name@example.com"]);
+  assert.equal(result.total, 4);
+  assert.deepEqual(
+    result.invalid.map((item) => [item.raw, item.address, item.reason]),
+    [
+      ["a.b@example.com", "a.b@example.com", "邮箱地址不能包含 . + -"],
+      ["c+d@MAIL.EXAMPLE.COM", "c+d@mail.example.com", "邮箱地址不能包含 . + -"],
+      ["e-f@example.com", "e-f@example.com", "邮箱地址不能包含 . + -"],
+    ],
+  );
+  for (const item of result.invalid) assert.equal(item.valid, false);
+});
+
 test("parsePastedAddresses blocks batches over 50 unique addresses", () => {
   assert.equal(MAX_PASTED_ADDRESSES, 50);
   const atLimit = Array.from({ length: 50 }, (_, index) => `user${index}@example.com`).join("\n");

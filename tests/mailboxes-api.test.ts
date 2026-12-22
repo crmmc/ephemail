@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SESSION_COOKIE_NAME, createTestApp, loginAs } from "./harness/app.ts";
-import { apiOk, apiRequest, assertError, attemptLogin, dbAll, dbFirst, dbValue, seedMailbox, seedUser, setupMailboxEnv, TEST_PASSWORD } from "./harness/mailboxes.ts";
+import { apiOk, apiRequest, assertError, attemptLogin, dbAll, dbFirst, dbValue, seedMailbox, seedUser, setupMailboxEnv, TEST_MAILBOX_PASSWORD, TEST_PASSWORD } from "./harness/mailboxes.ts";
 test("domains expose normalized MAIL_DOMAIN values for every logged-in role", async () => {
   const env = await setupMailboxEnv({ MAIL_DOMAIN: "Example.com, extra.org  example.com" });
   await seedUser(env, "admin", { role: "admin" });
   const aliceId = await seedUser(env, "alice");
-  await seedMailbox(env, "a1@example.com", { ownerId: aliceId, canLogin: true });
+  await seedMailbox(env, "a1@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
   const domains = { domains: ["example.com", "extra.org"] };
   const admin = await loginAs(env, "admin", TEST_PASSWORD);
-  const mailbox = await loginAs(env, "a1@example.com", "a1@example.com");
+  const mailbox = await loginAs(env, "a1@example.com", TEST_MAILBOX_PASSWORD);
   assert.deepEqual(await apiOk(admin, "GET", "/api/domains"), domains);
   assert.deepEqual(await apiOk(mailbox, "GET", "/api/domains"), domains);
   const anon = await apiRequest(createTestApp(env), "GET", "/api/domains");
@@ -19,19 +19,19 @@ test("quota endpoint reports role-based limits and rejects mailbox sessions", as
   const env = await setupMailboxEnv();
   await seedUser(env, "admin", { role: "admin" });
   const aliceId = await seedUser(env, "alice", { mailboxLimit: 2 });
-  await seedMailbox(env, "a1@example.com", { ownerId: aliceId, canLogin: true });
+  await seedMailbox(env, "a1@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
   const admin = await loginAs(env, "admin", TEST_PASSWORD);
   assert.deepEqual(await apiOk(admin, "GET", "/api/me/quota"), { used: 0, limit: null });
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
   assert.deepEqual(await apiOk(alice, "GET", "/api/me/quota"), { used: 1, limit: 2 });
-  const mailbox = await loginAs(env, "a1@example.com", "a1@example.com");
+  const mailbox = await loginAs(env, "a1@example.com", TEST_MAILBOX_PASSWORD);
   assert.equal((await apiRequest(mailbox, "GET", "/api/me/quota")).status, 403);
   assert.equal((await apiRequest(mailbox, "GET", "/api/my/mailboxes")).status, 403);
 });
-test("POST /api/mailboxes creates and claims within quota and reports per-item failures", async () => {
+test("POST /api/mailboxes creates within quota, keeps unowned mailboxes admin-only, and reports per-item failures", async () => {
   const env = await setupMailboxEnv();
   const aliceId = await seedUser(env, "alice", { mailboxLimit: 2 });
-  await seedUser(env, "bob", { mailboxLimit: 5 });
+  const bobId = await seedUser(env, "bob", { mailboxLimit: 5 });
   const freeId = await seedMailbox(env, "free@example.com");
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
   const created = await apiOk<any>(alice, "POST", "/api/mailboxes", { addresses: [" A1@Example.com ", "a2@example.com", "a3@example.com"] });
@@ -44,38 +44,81 @@ test("POST /api/mailboxes creates and claims within quota and reports per-item f
   assert.deepEqual(owned.results.map((row: any) => Object.values(row)), [["a1@example.com", "a1", "example.com", 0, 0, 0], ["a2@example.com", "a2", "example.com", 0, 0, 0]]);
   assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM mailboxes WHERE address = ?", "a3@example.com"), 0);
   const bob = await loginAs(env, "bob", TEST_PASSWORD);
-  const claimed = await apiOk<any>(bob, "POST", "/api/mailboxes", { addresses: ["a1@example.com", "free@example.com", "bad@@example.com", "x@other.org"] });
-  assert.deepEqual([claimed.createdCount, claimed.failedCount], [1, 3]);
-  assert.deepEqual(claimed.results.map((item: any) => [item.address, item.success, item.reason ?? null]), [
-    ["a1@example.com", false, "邮箱已属于其他用户"], ["free@example.com", true, null],
-    ["bad@@example.com", false, "邮箱地址格式不正确"], ["x@other.org", false, "邮箱域名不在允许列表中"],
+  const denied = await apiOk<any>(bob, "POST", "/api/mailboxes", { addresses: ["a1@example.com", "free@example.com", "bad@@example.com", "x@other.org"] });
+  assert.deepEqual([denied.createdCount, denied.failedCount], [0, 4]);
+  assert.deepEqual(denied.results.map((item: any) => [item.address, item.success, item.reason ?? null, "mailboxId" in item]), [
+    ["a1@example.com", false, "邮箱已属于其他用户", false], ["free@example.com", false, "邮箱已存在且无主，请联系管理员分配", false],
+    ["bad@@example.com", false, "邮箱地址格式不正确", false], ["x@other.org", false, "邮箱域名不在允许列表中", false],
   ]);
-  assert.equal(claimed.results[1].mailboxId, freeId);
-  const again = await apiOk<any>(bob, "POST", "/api/mailboxes", { addresses: ["free@example.com"] });
-  assert.deepEqual([again.createdCount, again.failedCount, again.results[0].success, again.results[0].mailboxId], [1, 0, true, freeId]);
-  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM user_mailboxes WHERE mailbox_id = ?", freeId), 1);
-  await seedUser(env, "root", { role: "admin" });
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM user_mailboxes WHERE mailbox_id = ?", freeId), 0);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM user_mailboxes WHERE user_id = ?", bobId), 0);
+  // 普通用户仍可创建不存在的地址，对自己名下的地址幂等成功，不占额外配额。
+  const bobCreated = await apiOk<any>(bob, "POST", "/api/mailboxes", { addresses: ["b1@example.com", "b1@example.com"] });
+  assert.deepEqual([bobCreated.createdCount, bobCreated.failedCount, bobCreated.results.map((item: any) => [item.success, typeof item.mailboxId])], [2, 0, [[true, "number"], [true, "number"]]]);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM user_mailboxes WHERE user_id = ?", bobId), 1);
+  const rootId = await seedUser(env, "root", { role: "admin" });
   const root = await loginAs(env, "root", TEST_PASSWORD);
-  assert.equal((await apiOk<any>(root, "POST", "/api/mailboxes", { addresses: ["root1@example.com", "root2@example.com"] })).createdCount, 2);
-  assert.deepEqual(await apiOk(root, "GET", "/api/me/quota"), { used: 2, limit: null });
+  const adminBound = await apiOk<any>(root, "POST", "/api/mailboxes", { addresses: ["root1@example.com", "root2@example.com", "free@example.com", "free@example.com"] });
+  assert.deepEqual([adminBound.createdCount, adminBound.failedCount], [4, 0]);
+  assert.deepEqual([adminBound.results[2].mailboxId, adminBound.results[3].mailboxId, "reason" in adminBound.results[2]], [freeId, freeId, false]);
+  assert.equal(await dbValue(env, "SELECT user_id FROM user_mailboxes WHERE mailbox_id = ?", freeId), rootId);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM user_mailboxes WHERE mailbox_id = ?", freeId), 1);
+  assert.deepEqual(await apiOk(root, "GET", "/api/me/quota"), { used: 3, limit: null });
   assertError(await apiRequest(alice, "POST", "/api/mailboxes", { addresses: Array.from({ length: 51 }, (_, index) => `m${index}@example.com`) }), 400, "VALIDATION_ERROR");
   assert.equal((await apiRequest(alice, "POST", "/api/mailboxes", { addresses: [] })).status, 400);
   assert.equal((await apiRequest(alice, "POST", "/api/mailboxes", { addresses: [123] })).status, 400);
 });
-test("concurrent claims of one unowned mailbox bind exactly one user", async () => {
+test("concurrent submissions of one unowned mailbox fail for regular users and an admin still binds it", async () => {
   const env = await setupMailboxEnv();
-  await seedUser(env, "alice", { mailboxLimit: 5 });
-  await seedUser(env, "bob", { mailboxLimit: 5 });
+  const aliceId = await seedUser(env, "alice", { mailboxLimit: 5 });
+  const bobId = await seedUser(env, "bob", { mailboxLimit: 5 });
+  const rootId = await seedUser(env, "root", { role: "admin" });
   const mailboxId = await seedMailbox(env, "race@example.com");
-  const [alice, bob] = await Promise.all([loginAs(env, "alice", TEST_PASSWORD), loginAs(env, "bob", TEST_PASSWORD)]);
+  const [alice, bob, root] = await Promise.all([loginAs(env, "alice", TEST_PASSWORD), loginAs(env, "bob", TEST_PASSWORD), loginAs(env, "root", TEST_PASSWORD)]);
   const responses = await Promise.all([
     apiRequest(alice, "POST", "/api/mailboxes", { addresses: ["race@example.com"] }),
     apiRequest(bob, "POST", "/api/mailboxes", { addresses: ["race@example.com"] }),
   ]);
   const outcomes = responses.map((response) => (response.body.ok ? (response.body.data as any).results[0] : null));
-  assert.equal(outcomes.filter((item) => item?.success === true).length, 1);
-  assert.equal(outcomes.filter((item) => item?.reason === "邮箱已属于其他用户").length, 1);
-  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM user_mailboxes WHERE mailbox_id = ?", mailboxId), 1);
+  assert.deepEqual(outcomes.map((item) => [item?.success, item?.reason]), [
+    [false, "邮箱已存在且无主，请联系管理员分配"], [false, "邮箱已存在且无主，请联系管理员分配"],
+  ]);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM user_mailboxes"), 0);
+  // 管理员并发提交同一无主地址：一次 claimed、一次幂等成功，最终只有一条绑定。
+  const adminResponses = await Promise.all([
+    apiRequest(root, "POST", "/api/mailboxes", { addresses: ["race@example.com"] }),
+    apiRequest(root, "POST", "/api/mailboxes", { addresses: ["race@example.com"] }),
+  ]);
+  const adminItems = adminResponses.map((response) => (response.body.ok ? (response.body.data as any).results[0] : null));
+  assert.equal(adminItems.every((item) => item?.success === true && item.mailboxId === mailboxId), true);
+  assert.equal(await dbValue(env, "SELECT user_id FROM user_mailboxes WHERE mailbox_id = ?", mailboxId), rootId);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM user_mailboxes WHERE user_id IN (?, ?)", aliceId, bobId), 0);
+});
+test("an unowned mailbox created mid-request is still not bound by a regular user", async () => {
+  const env = await setupMailboxEnv();
+  const aliceId = await seedUser(env, "alice");
+  const rootId = await seedUser(env, "root", { role: "admin" });
+  const alice = await loginAs(env, "alice", TEST_PASSWORD);
+  const root = await loginAs(env, "root", TEST_PASSWORD);
+  // 在创建事务执行前插入无主邮箱（建箱时间早于请求），模拟请求进行中收信自动建箱，让请求回退到 claimExistingMailbox。
+  const originalBatch = env.TEMP_MAIL_DB.batch.bind(env.TEMP_MAIL_DB);
+  let pendingAddress: string | null = null;
+  env.TEMP_MAIL_DB.batch = async (statements) => {
+    if (pendingAddress !== null) {
+      const injectedId = await seedMailbox(env, pendingAddress);
+      pendingAddress = null;
+      await env.TEMP_MAIL_DB.prepare("UPDATE mailboxes SET created_at = ? WHERE id = ?").bind(Date.now() - 1_000, injectedId).run();
+    }
+    return originalBatch(statements);
+  };
+  pendingAddress = "late@example.com";
+  const denied = await apiOk<any>(alice, "POST", "/api/mailboxes", { addresses: ["late@example.com"] });
+  assert.deepEqual(denied.results, [{ address: "late@example.com", success: false, reason: "邮箱已存在且无主，请联系管理员分配" }]);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM user_mailboxes WHERE user_id = ?", aliceId), 0);
+  pendingAddress = "late2@example.com";
+  const bound = await apiOk<any>(root, "POST", "/api/mailboxes", { addresses: ["late2@example.com"] });
+  assert.deepEqual([bound.createdCount, bound.failedCount, bound.results[0].success, typeof bound.results[0].mailboxId], [1, 0, true, "number"]);
+  assert.equal(await dbValue(env, "SELECT user_id FROM user_mailboxes WHERE mailbox_id = ?", bound.results[0].mailboxId), rootId);
 });
 test("GET /api/my/mailboxes sorts pinned first, paginates with opaque cursor, and filters by query", async () => {
   const env = await setupMailboxEnv();
@@ -107,7 +150,7 @@ test("GET /api/mailboxes scopes non-admin to owned mailboxes and supports admin 
   await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true, forwardTo: "fwd@example.com", pinned: true, favorite: true });
   await seedMailbox(env, "m2@example.com", { ownerId: bobId });
   await seedMailbox(env, "m3@example.com", { canLogin: true });
-  await seedMailbox(env, "m4@example.com", { ownerId: adminId, canLogin: true, pinned: true, favorite: true });
+  await seedMailbox(env, "m4@example.com", { ownerId: adminId, canLogin: true, password: TEST_MAILBOX_PASSWORD, pinned: true, favorite: true });
   await seedMailbox(env, "m5@other.org", { ownerId: bobId });
   const admin = await loginAs(env, "admin", TEST_PASSWORD);
   const all = await apiOk<any>(admin, "GET", "/api/mailboxes");
@@ -138,7 +181,7 @@ test("GET /api/mailboxes scopes non-admin to owned mailboxes and supports admin 
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
   const aliceItems = (await apiOk<any>(alice, "GET", "/api/mailboxes?userFilter=unowned")).items;
   assert.deepEqual(aliceItems.map((item: any) => [item.address, item.isPinned, item.isFavorite, item.owner.username]), [["m1@example.com", true, true, "alice"]]);
-  const mailbox = await loginAs(env, "m4@example.com", "m4@example.com");
+  const mailbox = await loginAs(env, "m4@example.com", TEST_MAILBOX_PASSWORD);
   assert.equal((await apiRequest(mailbox, "GET", "/api/mailboxes")).status, 403);
 });
 test("batch bind transfers, claims unowned, preserves already owned, and enforces quota", async () => {
@@ -174,12 +217,12 @@ test("batch allow/deny toggles login and revokes sessions; unbind keeps mailboxe
   await seedUser(env, "admin", { role: "admin" });
   const aliceId = await seedUser(env, "alice");
   const bobId = await seedUser(env, "bob");
-  const m1 = await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true });
-  const m2 = await seedMailbox(env, "m2@example.com", { ownerId: bobId, canLogin: true });
+  const m1 = await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
+  const m2 = await seedMailbox(env, "m2@example.com", { ownerId: bobId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
   const m3 = await seedMailbox(env, "m3@example.com");
   const admin = await loginAs(env, "admin", TEST_PASSWORD);
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
-  const mailboxApp = await loginAs(env, "m1@example.com", "m1@example.com");
+  const mailboxApp = await loginAs(env, "m1@example.com", TEST_MAILBOX_PASSWORD);
   const oldCookie = mailboxApp.cookies.get(SESSION_COOKIE_NAME);
   assert.ok(oldCookie);
   assert.equal((await apiOk<any>(mailboxApp, "GET", "/api/session")).authenticated, true);
@@ -190,7 +233,12 @@ test("batch allow/deny toggles login and revokes sessions; unbind keeps mailboxe
   const replayed = createTestApp(env);
   replayed.cookies.set(SESSION_COOKIE_NAME, oldCookie);
   assert.deepEqual(await apiOk<any>(replayed, "GET", "/api/session"), { authenticated: false });
-  assert.ok((await loginAs(env, "m1@example.com", "m1@example.com")).cookies.get(SESSION_COOKIE_NAME));
+  // 未设密码的邮箱不能被批量放行：单选与混选都整体拒绝，数据库无变化
+  const mixed = await apiRequest(admin, "POST", "/api/mailboxes/batch", { ids: [m1, m3], action: "allow" });
+  assert.deepEqual([mixed.status, mixed.body.ok ? "" : mixed.body.error.code, mixed.body.ok ? "" : mixed.body.error.message], [400, "PASSWORD_REQUIRED", "所选邮箱中有 1 个未设置密码，请先设置密码"]);
+  assertError(await apiRequest(admin, "POST", "/api/mailboxes/batch", { ids: [m3], action: "allow" }), 400, "PASSWORD_REQUIRED");
+  assert.deepEqual(await dbFirst(env, "SELECT can_login, auth_version FROM mailboxes WHERE id = ?", m3), { can_login: 0, auth_version: 0 });
+  assert.ok((await loginAs(env, "m1@example.com", TEST_MAILBOX_PASSWORD)).cookies.get(SESSION_COOKIE_NAME));
   assert.equal((await apiRequest(alice, "POST", "/api/mailboxes/batch", { ids: [m2], action: "deny" })).status, 403);
   assert.deepEqual((await apiRequest(admin, "POST", "/api/mailboxes/batch", { ids: [m2], action: "deny" })).body, { ok: true, data: { updated: 1 } });
   assert.deepEqual(await dbFirst(env, "SELECT can_login, auth_version FROM mailboxes WHERE id = ?", m2), { can_login: 0, auth_version: 1 });
@@ -201,12 +249,31 @@ test("batch allow/deny toggles login and revokes sessions; unbind keeps mailboxe
   assert.equal((await apiRequest(alice, "POST", "/api/mailboxes/batch", { ids: [m2], action: "unbind" })).status, 403);
   assert.equal((await apiRequest(admin, "POST", "/api/mailboxes/batch", { ids: [99999], action: "unbind" })).status, 404);
 });
+test("batch allow counts passwordless mailboxes across IN-clause chunks", async () => {
+  const env = await setupMailboxEnv();
+  await seedUser(env, "admin", { role: "admin" });
+  // SQL_IN_CHUNK_SIZE = 50：唯一无密码的邮箱放在第 51 个，计数必须跨分块累加而不是只看第一块。
+  const ids: number[] = [];
+  let lastId = 0;
+  for (let index = 0; index < 51; index += 1) {
+    lastId = await seedMailbox(env, `chunk-${index}@example.com`);
+    ids.push(lastId);
+  }
+  await env.TEMP_MAIL_DB.prepare("UPDATE mailboxes SET password_hash = ? WHERE id != ?").bind("pbkdf2:sha256:AAAA:BBBB", lastId).run();
+  const admin = await loginAs(env, "admin", TEST_PASSWORD);
+  const rejected = await apiRequest(admin, "POST", "/api/mailboxes/batch", { ids, action: "allow" });
+  assert.deepEqual([rejected.status, rejected.body.ok ? "" : rejected.body.error.code, rejected.body.ok ? "" : rejected.body.error.message], [400, "PASSWORD_REQUIRED", "所选邮箱中有 1 个未设置密码，请先设置密码"]);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM mailboxes WHERE can_login = 1"), 0);
+  await apiOk(admin, "POST", `/api/mailboxes/${lastId}/password`, { password: TEST_MAILBOX_PASSWORD });
+  assert.deepEqual((await apiRequest(admin, "POST", "/api/mailboxes/batch", { ids, action: "allow" })).body, { ok: true, data: { updated: 51 } });
+  assert.equal(await dbValue(env, "SELECT COUNT(*) AS total FROM mailboxes WHERE can_login = 1"), 51);
+});
 test("mailbox metadata, binding, and password management enforce ownership and validation", async () => {
   const env = await setupMailboxEnv();
   const adminId = await seedUser(env, "admin", { role: "admin" });
   const aliceId = await seedUser(env, "alice");
   const bobId = await seedUser(env, "bob");
-  const m1 = await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true });
+  const m1 = await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
   const m2 = await seedMailbox(env, "m2@example.com", { ownerId: bobId });
   const m3 = await seedMailbox(env, "m3@example.com");
   const m4 = await seedMailbox(env, "m4@example.com", { ownerId: aliceId });
@@ -215,7 +282,7 @@ test("mailbox metadata, binding, and password management enforce ownership and v
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
   const bob = await loginAs(env, "bob", TEST_PASSWORD);
   const updated = await apiOk<any>(alice, "PATCH", `/api/mailboxes/${m1}`, { forwardTo: " Fwd@Example.COM ", viewWindowHours: 0, canLogin: true });
-  assert.deepEqual({ ...updated, createdAt: typeof updated.createdAt }, { id: m1, address: "m1@example.com", createdAt: "number", owner: { id: aliceId, username: "alice" }, canLogin: true, forwardTo: "fwd@example.com", passwordIsDefault: true, viewWindowHours: 0, isPinned: false, isFavorite: false });
+  assert.deepEqual({ ...updated, createdAt: typeof updated.createdAt }, { id: m1, address: "m1@example.com", createdAt: "number", owner: { id: aliceId, username: "alice" }, canLogin: true, forwardTo: "fwd@example.com", passwordIsDefault: false, viewWindowHours: 0, isPinned: false, isFavorite: false });
   const cleared = await apiOk<any>(alice, "PATCH", `/api/mailboxes/${m1}`, { forwardTo: null, viewWindowHours: null });
   assert.deepEqual([cleared.forwardTo, cleared.viewWindowHours], [null, null]);
   assert.equal((await apiOk<any>(alice, "PATCH", `/api/mailboxes/${m1}`, { canLogin: false })).canLogin, false);
@@ -224,6 +291,9 @@ test("mailbox metadata, binding, and password management enforce ownership and v
   assert.deepEqual([adminEdit.owner, adminEdit.forwardTo, adminEdit.viewWindowHours, adminEdit.isPinned], [{ id: bobId, username: "bob" }, "owner@example.com", 12, false]);
   assert.equal((await apiRequest(alice, "PATCH", `/api/mailboxes/${m2}`, { canLogin: true })).status, 403);
   assert.equal((await apiRequest(admin, "PATCH", "/api/mailboxes/99999", { canLogin: true })).status, 404);
+  // 未设密码的邮箱不能开启登录，数据库无变化
+  assertError(await apiRequest(alice, "PATCH", `/api/mailboxes/${m4}`, { canLogin: true }), 400, "PASSWORD_REQUIRED");
+  assert.deepEqual(await dbFirst(env, "SELECT can_login, auth_version FROM mailboxes WHERE id = ?", m4), { can_login: 0, auth_version: 0 });
   for (const bad of [{ foo: 1 }, { viewWindowHours: -1 }, { viewWindowHours: 1.5 }, { viewWindowHours: "24" }, { forwardTo: "bad" }, { canLogin: "yes" }]) {
     assertError(await apiRequest(alice, "PATCH", `/api/mailboxes/${m1}`, bad), 400, "VALIDATION_ERROR");
   }
@@ -239,24 +309,26 @@ test("mailbox metadata, binding, and password management enforce ownership and v
   assert.equal((await apiRequest(alice, "PATCH", `/api/my/mailboxes/${m4}/binding`, { isPinned: "yes" })).status, 400);
   assert.equal((await apiRequest(alice, "PATCH", `/api/my/mailboxes/${m4}/binding`, { extra: true })).status, 400);
   assert.equal((await apiOk<any>(alice, "PATCH", `/api/mailboxes/${m1}`, { canLogin: true })).canLogin, true);
-  const freshMailbox = await loginAs(env, "m1@example.com", "m1@example.com");
+  const freshMailbox = await loginAs(env, "m1@example.com", TEST_MAILBOX_PASSWORD);
   assert.equal((await apiRequest(freshMailbox, "PATCH", `/api/mailboxes/${m1}`, { canLogin: false })).status, 403);
   assertError(await apiRequest(alice, "POST", `/api/mailboxes/${m1}/password`, { password: "12345" }), 400, "VALIDATION_ERROR");
   assert.deepEqual((await apiRequest(alice, "POST", `/api/mailboxes/${m1}/password`, { password: "new-mail-pass-1" })).body, { ok: true, data: { updated: true, passwordIsDefault: false } });
   const row1 = await dbFirst<{ password_hash: string; auth_version: number }>(env, "SELECT password_hash, auth_version FROM mailboxes WHERE id = ?", m1);
   assert.ok(row1 !== null && row1.password_hash.startsWith("pbkdf2:sha256:") && row1.auth_version === 2);
   assert.deepEqual((await apiOk<any>(freshMailbox, "GET", "/api/session")).authenticated, false);
-  assert.equal((await attemptLogin(env, "m1@example.com", "m1@example.com")).status, 401);
+  assert.equal((await attemptLogin(env, "m1@example.com", TEST_MAILBOX_PASSWORD)).status, 401);
   assert.equal((await attemptLogin(env, "m1@example.com", "new-mail-pass-1")).status, 200);
   assert.equal((await apiRequest(bob, "POST", `/api/mailboxes/${m1}/password`, { password: "hijack-pass-1" })).status, 403);
   assert.deepEqual((await apiRequest(admin, "POST", `/api/mailboxes/${m1}/password`, { password: "admin-set-pass-1" })).body, { ok: true, data: { updated: true, passwordIsDefault: false } });
   assert.equal(await dbValue(env, "SELECT auth_version FROM mailboxes WHERE id = ?", m1), 3);
   assert.equal((await attemptLogin(env, "m1@example.com", "admin-set-pass-1")).status, 200);
   assert.equal((await apiRequest(bob, "POST", `/api/mailboxes/${m1}/reset-password`)).status, 403);
-  assert.deepEqual((await apiRequest(alice, "POST", `/api/mailboxes/${m1}/reset-password`)).body, { ok: true, data: { updated: true, passwordIsDefault: true } });
-  assert.deepEqual(await dbFirst(env, "SELECT password_hash, auth_version FROM mailboxes WHERE id = ?", m1), { password_hash: null, auth_version: 4 });
+  assert.deepEqual((await apiRequest(alice, "POST", `/api/mailboxes/${m1}/reset-password`)).body, { ok: true, data: { updated: true, canLogin: false, passwordIsDefault: true } });
+  assert.deepEqual(await dbFirst(env, "SELECT password_hash, can_login, auth_version FROM mailboxes WHERE id = ?", m1), { password_hash: null, can_login: 0, auth_version: 4 });
   assert.equal((await attemptLogin(env, "m1@example.com", "admin-set-pass-1")).status, 401);
-  assert.equal((await attemptLogin(env, "m1@example.com", "m1@example.com")).status, 200);
+  assert.equal((await attemptLogin(env, "m1@example.com", "m1@example.com")).status, 401);
+  assertError(await apiRequest(alice, "PATCH", `/api/mailboxes/${m1}`, { canLogin: true }), 400, "PASSWORD_REQUIRED");
+  assert.deepEqual(await dbFirst(env, "SELECT password_hash, can_login, auth_version FROM mailboxes WHERE id = ?", m1), { password_hash: null, can_login: 0, auth_version: 4 });
   assert.equal((await apiRequest(admin, "POST", "/api/mailboxes/99999/reset-password")).status, 404);
 });
 test("DELETE /api/mailboxes/:id removes R2 EML objects and related D1 rows", async () => {

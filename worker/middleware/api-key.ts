@@ -1,11 +1,12 @@
 import type { MiddlewareHandler } from "hono";
 import { hashApiKey } from "../lib/crypto.ts";
 import { ApiError } from "../lib/errors.ts";
-import { ApiKeyRateLimiter } from "../lib/rate-limit.ts";
+import { FixedWindowRateLimiter } from "../lib/rate-limit.ts";
 import { getSettings } from "../lib/settings.ts";
 import type { AppEnv, UserSession } from "../types.ts";
 
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
+const LAST_USED_PRUNE_THRESHOLD = 1024;
 
 interface ApiKeyAuthRow {
   key_id: number;
@@ -18,7 +19,7 @@ interface ApiKeyAuthRow {
   auth_version: number;
 }
 
-const apiKeyRateLimiter = new ApiKeyRateLimiter();
+const apiKeyRateLimiter = new FixedWindowRateLimiter();
 // 以 key hash 为键：内存记录上次写入时间，避免每次请求都写 D1。
 const lastUsedWrites = new Map<string, number>();
 
@@ -39,6 +40,13 @@ function extractApiKey(headers: Headers): string | null {
   return null;
 }
 
+function pruneLastUsedWrites(now: number): void {
+  if (lastUsedWrites.size < LAST_USED_PRUNE_THRESHOLD) return;
+  for (const [keyHash, writtenAt] of lastUsedWrites) {
+    if (now - writtenAt >= LAST_USED_WRITE_INTERVAL_MS) lastUsedWrites.delete(keyHash);
+  }
+}
+
 async function touchLastUsedAt(
   db: D1Database,
   keyHash: string,
@@ -46,6 +54,7 @@ async function touchLastUsedAt(
   dbLastUsedAt: number | null,
 ): Promise<void> {
   const now = Date.now();
+  pruneLastUsedWrites(now);
   const memoryLast = lastUsedWrites.get(keyHash);
   if (memoryLast !== undefined && now - memoryLast < LAST_USED_WRITE_INTERVAL_MS) return;
   if (dbLastUsedAt !== null && now - dbLastUsedAt < LAST_USED_WRITE_INTERVAL_MS) {
@@ -80,7 +89,8 @@ export const apiKeyMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (row === null) throw new ApiError("UNAUTHORIZED", "API Key 无效或已吊销", 401);
 
   const settings = await getSettings(db);
-  const rate = apiKeyRateLimiter.consume(keyHash, settings.apiKeyRateLimitPerMinute);
+  // 按用户计数：同一用户名下所有 Key 共享一个窗口，多建 Key 不会放大配额。
+  const rate = apiKeyRateLimiter.consume(String(row.user_id), settings.apiKeyRateLimitPerMinute);
   if (!rate.allowed) {
     c.header("Retry-After", String(rate.retryAfterSeconds));
     throw new ApiError("RATE_LIMITED", "API Key 调用过于频繁，请稍后再试", 429);

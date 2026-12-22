@@ -108,4 +108,20 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
   ('max_inbound_per_minute', 10),
   ('api_key_rate_limit_per_minute', 120),
   ('default_view_window_hours', 24),
-  ('session_expire_days', 7);
+  ('session_expire_days', 7),
+  ('max_mailboxes', 10000),
+  ('max_inbound_per_minute_global', 600),
+  ('max_send_per_minute_per_user', 100),
+  ('max_send_per_day_per_user', 500);
+
+-- 用量计数：全站收信限流与每用户发信配额的固定窗口计数，scope 为主键，跨 isolate 共享
+CREATE TABLE IF NOT EXISTS usage_counters (
+  scope         TEXT    PRIMARY KEY,
+  minute_start  INTEGER NOT NULL DEFAULT 0,
+  minute_count  INTEGER NOT NULL DEFAULT 0,
+  day_start     INTEGER NOT NULL DEFAULT 0,
+  day_count     INTEGER NOT NULL DEFAULT 0
+);
+
+-- 未设密码的邮箱不能登录：关闭历史遗留的「无密码且已放行登录」的邮箱（可重复执行）
+UPDATE mailboxes SET can_login = 0 WHERE can_login = 1 AND password_hash IS NULL;

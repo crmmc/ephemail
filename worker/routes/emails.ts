@@ -9,12 +9,16 @@ import {
   markEmailRead,
 } from "../lib/messages.ts";
 import { parseEmailListQuery, parseMailboxQuery } from "../lib/messages-input.ts";
+import { FixedWindowRateLimiter } from "../lib/rate-limit.ts";
 import { ok } from "../lib/response.ts";
 import { parseIdParam } from "../lib/validation.ts";
 import { getSession } from "../middleware/session.ts";
 import type { AppEnv, SessionContext } from "../types.ts";
 
 export const emailRoutes = new Hono<AppEnv>();
+
+export const EMAIL_DETAIL_RATE_LIMIT_PER_MINUTE = 120;
+const emailDetailRateLimiter = new FixedWindowRateLimiter();
 
 function requireSession(c: Context<AppEnv>): SessionContext {
   const session = getSession(c);
@@ -24,6 +28,15 @@ function requireSession(c: Context<AppEnv>): SessionContext {
 
 function messageIdParam(c: Context<AppEnv>): number {
   return parseIdParam(c.req.param("id"), "邮件 id");
+}
+
+function consumeEmailDetailQuota(c: Context<AppEnv>, session: SessionContext): void {
+  const subject = session.role === "mailbox" ? `mailbox:${session.mailboxId}` : `user:${session.userId}`;
+  const rate = emailDetailRateLimiter.consume(subject, EMAIL_DETAIL_RATE_LIMIT_PER_MINUTE);
+  if (!rate.allowed) {
+    c.header("Retry-After", String(rate.retryAfterSeconds));
+    throw new ApiError("RATE_LIMITED", "邮件详情请求过于频繁，请稍后再试", 429);
+  }
 }
 
 emailRoutes.get("/emails", async (c) => {
@@ -59,6 +72,7 @@ emailRoutes.post("/emails/:id/read", async (c) => {
 
 emailRoutes.get("/emails/:id", async (c) => {
   const session = requireSession(c);
+  consumeEmailDetailQuota(c, session);
   return ok(c, await getEmailDetail(c.env.TEMP_MAIL_DB, c.env.MAIL_EML, session, messageIdParam(c)));
 });
 

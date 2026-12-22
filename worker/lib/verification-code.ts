@@ -2,12 +2,16 @@
  * 后端验证码提取。
  * 结果写入 messages.verification_code。
  */
+import { htmlToText } from "./html-text.ts";
 
 export interface VerificationCodeInput {
   subject?: string;
   text?: string;
   html?: string;
 }
+
+// 退化输入（如正文全为 a）会让正则耗时随长度平方增长；验证码不会出现在长邮件尾部，进入正则前先截断
+export const VERIFICATION_CODE_INPUT_LIMIT = 20_000;
 
 const KEYWORD =
   "(?:verification|one[-\\s]?time|two[-\\s]?factor|2fa|security|auth|login|confirm|code|otp|验证码|校验码|驗證碼|確認碼|認證碼|認証コード|인증코드|코드)";
@@ -28,9 +32,9 @@ const LOOSE_BODY_PATTERNS = [
 ];
 
 export function extractVerificationCode(input: VerificationCodeInput = {}): string {
-  const subject = input.subject ?? "";
-  const text = input.text ?? "";
-  const html = input.html ?? "";
+  const subject = (input.subject ?? "").slice(0, VERIFICATION_CODE_INPUT_LIMIT);
+  const text = (input.text ?? "").slice(0, VERIFICATION_CODE_INPUT_LIMIT);
+  const html = (input.html ?? "").slice(0, VERIFICATION_CODE_INPUT_LIMIT);
 
   // 先剔除邮箱地址与 URL，避免转发头/链接里的数字串被关键词规则误判成验证码
   const subjectText = stripNoise(subject);
@@ -78,14 +82,12 @@ function stripNoise(value: string): string {
   return String(value || "")
     .replace(/https?:\/\/\S+/gi, " ")
     .replace(/\bwww\.\S+/gi, " ")
-    .replace(/[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
+    // 起始边界让引擎只在连续串的起点尝试，否则一长串不含 @ 的字符会触发平方级回溯
+    .replace(/(?<![A-Za-z0-9._%+'-])[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
 }
 
 function stripHtml(html: string): string {
-  return String(html || "")
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
+  return htmlToText(html)
     .replace(/&nbsp;/gi, " ")
     .replace(/&#(\d+);/g, (_match: string, digits: string) => {
       try {

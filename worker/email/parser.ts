@@ -1,6 +1,7 @@
 import PostalMime from "postal-mime";
 import type { Address } from "postal-mime";
 import { extractEmail } from "../lib/email-address.ts";
+import { htmlToText } from "../lib/html-text.ts";
 import { extractVerificationCode } from "../lib/verification-code.ts";
 
 const PREVIEW_LENGTH = 120;
@@ -32,13 +33,7 @@ function firstMailbox(address: Address | undefined): { address: string; name: st
 }
 
 function stripHtml(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return htmlToText(html).replace(/&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
 }
 
 function buildPreview(text: string, html: string): string {

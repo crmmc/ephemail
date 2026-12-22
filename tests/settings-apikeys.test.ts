@@ -3,12 +3,13 @@ import { test } from "node:test";
 import { sha256Hex } from "../worker/lib/crypto.ts";
 import { SESSION_COOKIE_NAME, createTestApp, jsonRequest, loginAs } from "./harness/app.ts";
 import {
-  TEST_PASSWORD, apiOk, apiRequest, assertError, dbFirst, dbValue, seedMailbox, seedUser, setupMailboxEnv,
+  TEST_MAILBOX_PASSWORD, TEST_PASSWORD, apiOk, apiRequest, assertError, dbFirst, dbValue, seedMailbox, seedUser, setupMailboxEnv,
 } from "./harness/mailboxes.ts";
 
 interface SettingsView {
   maxMessagesPerMailbox: number; maxMessageSizeKb: number; maxInboundPerMinute: number;
   apiKeyRateLimitPerMinute: number; defaultViewWindowHours: number; sessionExpireDays: number;
+  maxMailboxes: number; maxInboundPerMinuteGlobal: number; maxSendPerMinutePerUser: number; maxSendPerDayPerUser: number;
 }
 interface ApiKeyItem { id: number; name: string; prefix: string; ownerUsername: string; createdAt: number; lastUsedAt: number | null; }
 interface CreatedApiKey { id: number; name: string; prefix: string; key: string; createdAt: number; }
@@ -16,13 +17,14 @@ interface CreatedApiKey { id: number; name: string; prefix: string; key: string;
 const DEFAULT_SETTINGS: SettingsView = {
   maxMessagesPerMailbox: 500, maxMessageSizeKb: 1024, maxInboundPerMinute: 10,
   apiKeyRateLimitPerMinute: 120, defaultViewWindowHours: 24, sessionExpireDays: 7,
+  maxMailboxes: 10000, maxInboundPerMinuteGlobal: 600, maxSendPerMinutePerUser: 100, maxSendPerDayPerUser: 500,
 };
 
 async function setupEnvWithRoles() {
   const env = await setupMailboxEnv();
   const adminId = await seedUser(env, "admin", { role: "admin" });
   const aliceId = await seedUser(env, "alice");
-  await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true });
+  await seedMailbox(env, "m1@example.com", { ownerId: aliceId, canLogin: true, password: TEST_MAILBOX_PASSWORD });
   return { env, adminId, aliceId };
 }
 
@@ -38,7 +40,7 @@ test("settings endpoints are admin-only", async () => {
   assertError(await apiRequest(anon, "GET", "/api/settings"), 401, "UNAUTHORIZED");
   assertError(await apiRequest(anon, "PATCH", "/api/settings", { maxMessagesPerMailbox: 10 }), 401, "UNAUTHORIZED");
   const alice = await loginAs(env, "alice", TEST_PASSWORD);
-  const mailbox = await loginAs(env, "m1@example.com", "m1@example.com");
+  const mailbox = await loginAs(env, "m1@example.com", TEST_MAILBOX_PASSWORD);
   for (const app of [alice, mailbox]) {
     assertError(await apiRequest(app, "GET", "/api/settings"), 403, "FORBIDDEN");
     assertError(await apiRequest(app, "PATCH", "/api/settings", { maxMessagesPerMailbox: 10 }), 403, "FORBIDDEN");
@@ -47,7 +49,7 @@ test("settings endpoints are admin-only", async () => {
   assert.equal((await apiRequest(admin, "GET", "/api/settings")).status, 200);
 });
 
-test("GET /api/settings returns the six default values", async () => {
+test("GET /api/settings returns the ten default values", async () => {
   const { env } = await setupEnvWithRoles();
   const admin = await loginAs(env, "admin", TEST_PASSWORD);
   assert.deepEqual(await apiOk<SettingsView>(admin, "GET", "/api/settings"), DEFAULT_SETTINGS);
@@ -59,10 +61,12 @@ test("PATCH /api/settings persists partial updates and rejects invalid values", 
   const replaced = await apiOk<SettingsView>(admin, "PATCH", "/api/settings", {
     maxMessagesPerMailbox: 2, maxMessageSizeKb: 512, maxInboundPerMinute: 5,
     apiKeyRateLimitPerMinute: 30, defaultViewWindowHours: 0, sessionExpireDays: 14,
+    maxMailboxes: 20, maxInboundPerMinuteGlobal: 30, maxSendPerMinutePerUser: 3, maxSendPerDayPerUser: 7,
   });
   assert.deepEqual(replaced, {
     maxMessagesPerMailbox: 2, maxMessageSizeKb: 512, maxInboundPerMinute: 5,
     apiKeyRateLimitPerMinute: 30, defaultViewWindowHours: 0, sessionExpireDays: 14,
+    maxMailboxes: 20, maxInboundPerMinuteGlobal: 30, maxSendPerMinutePerUser: 3, maxSendPerDayPerUser: 7,
   });
   assert.deepEqual(await apiOk<SettingsView>(admin, "GET", "/api/settings"), replaced);
   const partial = await apiOk<SettingsView>(admin, "PATCH", "/api/settings", { maxMessagesPerMailbox: 3 });
@@ -77,7 +81,8 @@ test("PATCH /api/settings persists partial updates and rejects invalid values", 
   for (const body of [
     { unknownKey: 1 }, { maxMessagesPerMailbox: 0 }, { maxMessageSizeKb: -1 }, { maxInboundPerMinute: 1.5 },
     { apiKeyRateLimitPerMinute: "120" }, { defaultViewWindowHours: -1 }, { sessionExpireDays: null },
-    { maxMessagesPerMailbox: Number.MAX_SAFE_INTEGER + 1 }, [1, 2], "not-an-object",
+    { maxMessagesPerMailbox: Number.MAX_SAFE_INTEGER + 1 }, { maxMailboxes: 0 }, { maxSendPerDayPerUser: 0 },
+    [1, 2], "not-an-object",
   ]) {
     assertError(await apiRequest(admin, "PATCH", "/api/settings", body), 400, "VALIDATION_ERROR");
   }
@@ -92,7 +97,7 @@ test("settings changes take effect immediately for login expiry and mailbox view
   await apiOk<SettingsView>(admin, "PATCH", "/api/settings", { sessionExpireDays: 3, defaultViewWindowHours: 48 });
   const login = (username: string, ip: string) =>
     jsonRequest<Record<string, unknown>>(createTestApp(env), "/api/login", {
-      method: "POST", json: { username, password: username === "alice" ? TEST_PASSWORD : username }, headers: { "cf-connecting-ip": ip },
+      method: "POST", json: { username, password: username === "alice" ? TEST_PASSWORD : TEST_MAILBOX_PASSWORD }, headers: { "cf-connecting-ip": ip },
     });
 
   const aliceLogin = await login("alice", "198.51.100.211");
@@ -106,7 +111,7 @@ test("settings changes take effect immediately for login expiry and mailbox view
   assert.ok(sessionCookie(mailboxLogin.headers).includes("Max-Age=259200"));
   assert.deepEqual(mailboxLogin.body.ok ? mailboxLogin.body.data : null, {
     role: "mailbox", username: "m1@example.com",
-    mailbox: { address: "m1@example.com", effectiveViewWindowHours: 48, passwordIsDefault: true },
+    mailbox: { address: "m1@example.com", effectiveViewWindowHours: 48, passwordIsDefault: false },
     defaultViewWindowHours: 48,
   });
 
@@ -114,7 +119,7 @@ test("settings changes take effect immediately for login expiry and mailbox view
   const unlimited = await login("m1@example.com", "198.51.100.213");
   assert.deepEqual(unlimited.body.ok ? unlimited.body.data : null, {
     role: "mailbox", username: "m1@example.com",
-    mailbox: { address: "m1@example.com", effectiveViewWindowHours: 0, passwordIsDefault: true },
+    mailbox: { address: "m1@example.com", effectiveViewWindowHours: 0, passwordIsDefault: false },
     defaultViewWindowHours: 0,
   });
 });
@@ -128,7 +133,7 @@ test("API key endpoints reject anonymous and mailbox sessions", async () => {
   for (const [method, path, json] of endpoints) {
     assertError(await apiRequest(anon, method, path, json), 401, "UNAUTHORIZED");
   }
-  const mailbox = await loginAs(env, "m1@example.com", "m1@example.com");
+  const mailbox = await loginAs(env, "m1@example.com", TEST_MAILBOX_PASSWORD);
   for (const [method, path, json] of endpoints) {
     assertError(await apiRequest(mailbox, method, path, json), 403, "FORBIDDEN");
   }

@@ -11,7 +11,12 @@ export interface SessionClaims {
   av: number;
 }
 
+// 会话格式版本：改动了登录凭证的含义或校验规则、需要让已有登录全部失效时加 1。
+export const SESSION_VERSION = 1;
+
 export interface SessionPayload extends SessionClaims {
+  /** 会话格式版本，必须等于 SESSION_VERSION。 */
+  sv: number;
   /** JWT 标准 NumericDate（秒），不是项目数据字段的毫秒时间戳。 */
   iat: number;
   exp: number;
@@ -77,6 +82,7 @@ function isSessionPayload(value: unknown): value is SessionPayload {
   if (typeof value.av !== "number" || !Number.isSafeInteger(value.av) || value.av < 0) return false;
   if (typeof value.iat !== "number" || !Number.isSafeInteger(value.iat)) return false;
   if (typeof value.exp !== "number" || !Number.isSafeInteger(value.exp)) return false;
+  if (value.sv !== SESSION_VERSION) return false;
   if (!isOptionalString(value.username)) return false;
   if (!isOptionalSafeInteger(value.userId)) return false;
   if (!isOptionalSafeInteger(value.mailboxId)) return false;
@@ -92,6 +98,7 @@ export async function signSessionToken(
   const nowSeconds = Math.floor((options.nowMs ?? Date.now()) / 1000);
   const payload: SessionPayload = {
     ...claims,
+    sv: SESSION_VERSION,
     iat: nowSeconds,
     exp: nowSeconds + Math.floor(options.expireDays * SECONDS_PER_DAY),
   };

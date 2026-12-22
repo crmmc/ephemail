@@ -5,8 +5,8 @@ export const MAX_LOCAL_LENGTH = 20;
 export const MAX_CANDIDATES = 50;
 
 const CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
-const NAMES = ["mika", "alex.chen", "sunny.lin", "kaede", "river.zhou", "momo", "luna.wang", "taro"];
-const LOCAL_PATTERN = /^[a-z0-9._-]{1,64}$/;
+const NAMES = ["mika", "alexchen", "sunnylin", "kaede", "riverzhou", "momo", "lunawang", "taro"];
+const LOCAL_PATTERN = /^[a-z0-9_]{1,64}$/;
 
 function pick(list: string, rng: () => number): string {
   const index = Math.min(list.length - 1, Math.floor(rng() * list.length));
@@ -22,7 +22,7 @@ export function generateLocal(length = 8, rng: () => number = Math.random): stri
 
 export function randomPersonName(rng: () => number = Math.random): string {
   const name = NAMES[Math.min(NAMES.length - 1, Math.floor(rng() * NAMES.length))];
-  return `${name}.${generateLocal(3, rng)}`;
+  return `${name}${generateLocal(3, rng)}`;
 }
 
 export interface GenerateCandidatesParams {
@@ -50,7 +50,7 @@ export function generateCandidates(params: GenerateCandidatesParams): GeneratedC
     const local = params.customLocal.trim().toLowerCase();
     if (!local) return { list: [], error: "" };
     if (!LOCAL_PATTERN.test(local)) {
-      return { list: [], error: "用户名仅支持字母、数字、. _ -" };
+      return { list: [], error: "用户名仅支持字母、数字、_" };
     }
     const address = `${local}@${domain}`;
     if (existing.has(address)) return { list: [], error: "该邮箱已存在，请更换用户名" };

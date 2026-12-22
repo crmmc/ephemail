@@ -120,6 +120,37 @@ test("normalizes aliases across configured domains and stores metadata with R2 E
   assert.equal(putOp?.op === "put" ? putOp.contentType : null, "message/rfc822");
 });
 
+test("delivers to the exact mailbox first and matches FORWARD_RULES by its local part", async () => {
+  const env = await setupMailboxEnv({ FORWARD_RULES: "mika.x7k=exact@external.test, x7k=alias@external.test" });
+  const exactId = await seedMailbox(env, "mika.x7k@example.com");
+
+  const hit = await deliver(env, { raw: buildRawEml({ to: "Mika.X7K@example.com", subject: "Exact hit" }) });
+  assert.deepEqual(hit.rejectedReasons, []);
+  assert.deepEqual(hit.forwardedTargets, ["exact@external.test"]);
+  const hitRow = await dbFirst<MessageRecord>(env, "SELECT * FROM messages WHERE subject = ?", "Exact hit");
+  assert.ok(hitRow !== null);
+  assert.equal(hitRow.mailbox_id, exactId);
+  assert.equal(hitRow.to_addrs, "mika.x7k@example.com");
+  assert.equal(await dbValue(env, "SELECT COUNT(*) FROM mailboxes"), 1);
+  assert.equal(await dbValue(env, "SELECT message_count FROM mailboxes WHERE id = ?", exactId), 1);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) FROM mailboxes WHERE address = ?", "x7k@example.com"), 0);
+});
+
+test("falls back to alias normalization only when the exact address has no mailbox", async () => {
+  const env = await setupMailboxEnv({ FORWARD_RULES: "x7k=alias@external.test" });
+  const miss = await deliver(env, { raw: buildRawEml({ to: "ghost.x7k@example.com", subject: "Alias fallback" }) });
+  assert.deepEqual(miss.rejectedReasons, []);
+  assert.deepEqual(miss.forwardedTargets, ["alias@external.test"]);
+  const aliasMailbox = await dbFirst<MailboxRecord>(env, "SELECT * FROM mailboxes WHERE address = ?", "x7k@example.com");
+  assert.ok(aliasMailbox !== null);
+  assert.equal(await dbValue(env, "SELECT COUNT(*) FROM mailboxes"), 1);
+  const missRow = await dbFirst<MessageRecord>(env, "SELECT * FROM messages WHERE subject = ?", "Alias fallback");
+  assert.ok(missRow !== null);
+  assert.equal(missRow.mailbox_id, aliasMailbox.id);
+  assert.equal(missRow.to_addrs, "ghost.x7k@example.com");
+  assert.equal(await dbValue(env, "SELECT message_count FROM mailboxes WHERE id = ?", aliasMailbox.id), 1);
+});
+
 test("extracts OTP and preview from HTML-only mail and defaults empty subject", async () => {
   const env = await setupMailboxEnv();
   await seedMailbox(env, "dest@example.com");

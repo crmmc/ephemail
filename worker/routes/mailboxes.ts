@@ -98,7 +98,7 @@ mailboxRoutes.post("/mailboxes/:id/reset-password", async (c) => {
   const session = getUserSession(c);
   const mailboxId = mailboxIdParam(c);
   await resetMailboxPassword(c.env.TEMP_MAIL_DB, session, mailboxId);
-  return ok(c, { updated: true, passwordIsDefault: true });
+  return ok(c, { updated: true, canLogin: false, passwordIsDefault: true });
 });
 
 mailboxRoutes.patch("/my/mailboxes/:id/binding", async (c) => {

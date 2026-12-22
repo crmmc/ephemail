@@ -1,4 +1,4 @@
-import { useState, type Dispatch, type SetStateAction } from "react";
+import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   useBatchMailboxes,
   useDeleteMailbox,
@@ -43,6 +43,10 @@ export function useMailboxOperations({
 }: OperationsParams) {
   const [forwardTarget, setForwardTarget] = useState<ForwardDialogTarget | null>(null);
   const [passwordTarget, setPasswordTarget] = useState<ManagedMailbox | null>(null);
+  // 批量放行前还需设密的邮箱；非 null 表示处于「设密完成后放行」流程，空数组表示设密已完成待放行。
+  const [allowQueue, setAllowQueue] = useState<ManagedMailbox[] | null>(null);
+  // 「设密后放行」流程的编号：取消或重新开始都会换号，进行中的保存在请求返回后发现编号变了就不再继续。
+  const allowFlowRef = useRef(0);
   const [resetTarget, setResetTarget] = useState<ManagedMailbox | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ManagedMailbox | null>(null);
   const [editTarget, setEditTarget] = useState<ManagedMailbox | null>(null);
@@ -56,6 +60,23 @@ export function useMailboxOperations({
   const deleteMutation = useDeleteMailbox();
   const bindingMutation = useUpdateMailboxBinding();
 
+  const executeBatch = async (action: MailboxBatchAction, extra: { forwardTo?: string } = {}) => {
+    try {
+      const result = await batchMutation.mutateAsync({
+        ids: selectedMailboxes.map((item) => item.id),
+        action,
+        ...extra,
+      });
+      if ("updated" in result) showToast(`已更新 ${result.updated} 个邮箱`);
+      else if ("unbound" in result) {
+        showToast(`已解绑 ${result.unbound} 个邮箱（变回无主，密码与转发已清除）`);
+      }
+      setSelectedIds(new Set());
+    } catch (err) {
+      showToast(errorMessage(err, "操作失败"));
+    }
+  };
+
   const runBatch = async (action: MailboxBatchAction, extra: { forwardTo?: string } = {}) => {
     if (selectedMailboxes.length === 0) return;
     if ((action === "favorite" || action === "unfavorite") && !allSelectedOwned) {
@@ -66,20 +87,19 @@ export function useMailboxOperations({
       showToast("所选邮箱均为无主邮箱，无需解绑");
       return;
     }
-    try {
-      const result = await batchMutation.mutateAsync({
-        ids: selectedMailboxes.map((item) => item.id),
-        action,
-        ...extra,
-      });
-      if ("updated" in result) showToast(`已更新 ${result.updated} 个邮箱`);
-      else if ("unbound" in result) {
-        showToast(`已解绑 ${result.unbound} 个邮箱（变为无主邮箱，邮箱和邮件保留）`);
+    if (action === "allow") {
+      // 后端对未设密码的邮箱整体拒绝放行：先逐个引导设密，全部设完再提交。
+      const withoutPassword = selectedMailboxes.filter((item) => item.passwordIsDefault);
+      if (withoutPassword.length > 0) {
+        const [first, ...rest] = withoutPassword;
+        if (first === undefined) return;
+        allowFlowRef.current += 1;
+        setAllowQueue(rest);
+        setPasswordTarget(first);
+        return;
       }
-      setSelectedIds(new Set());
-    } catch (err) {
-      showToast(errorMessage(err, "操作失败"));
     }
+    await executeBatch(action, extra);
   };
 
   const startBind = (target: User) => {
@@ -151,13 +171,31 @@ export function useMailboxOperations({
 
   const savePassword = async (password: string) => {
     if (passwordTarget === null) return;
+    const flow = allowFlowRef.current;
     try {
       await passwordMutation.mutateAsync({ id: passwordTarget.id, password });
-      setPasswordTarget(null);
+      if (allowFlowRef.current !== flow) return;
       showToast("密码已修改");
+      const [next, ...rest] = allowQueue ?? [];
+      if (next !== undefined) {
+        setAllowQueue(rest);
+        setPasswordTarget(next);
+        return;
+      }
+      setPasswordTarget(null);
+      if (allowQueue === null) return;
+      setAllowQueue(null);
+      await executeBatch("allow");
     } catch (err) {
       showToast(errorMessage(err, "密码修改失败"));
     }
+  };
+
+  // 取消改密弹窗：同时放弃「设密后放行」流程，不提交任何放行请求。
+  const closePassword = () => {
+    allowFlowRef.current += 1;
+    setPasswordTarget(null);
+    setAllowQueue(null);
   };
 
   const handleReset = async (target: ManagedMailbox) => {
@@ -215,6 +253,7 @@ export function useMailboxOperations({
     passwordTarget,
     setPasswordTarget,
     savePassword,
+    closePassword,
     resetTarget,
     setResetTarget,
     handleReset,

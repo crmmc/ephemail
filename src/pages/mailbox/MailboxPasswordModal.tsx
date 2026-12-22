@@ -3,9 +3,8 @@ import { Modal } from "../../components/Modal.tsx";
 import { useUpdateMailboxPassword } from "../../hooks/useSession.ts";
 import { useUiState } from "../../state/UiState.tsx";
 
-export default function MailboxPasswordModal({ address, passwordIsDefault, onClose }: {
+export default function MailboxPasswordModal({ address, onClose }: {
   address: string;
-  passwordIsDefault: boolean;
   onClose: () => void;
 }) {
   const updatePassword = useUpdateMailboxPassword();
@@ -61,7 +60,6 @@ export default function MailboxPasswordModal({ address, passwordIsDefault, onClo
           <input className="input" type="password" value={confirmPwd} onChange={(e) => setConfirmPwd(e.target.value)} />
         </label>
         {error && <div className="form-error">{error}</div>}
-        {passwordIsDefault && <p className="form-hint">当前未设置密码，默认密码等于邮箱地址。</p>}
       </div>
     </Modal>
   );
