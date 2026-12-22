@@ -35,21 +35,20 @@ ephemail 是运行在 Cloudflare Workers 上的临时邮箱服务。项目通过
 | 特性 | 说明 |
 |:---|:---|
 | 多域名收信 | 通过 `MAIL_DOMAIN` 配置多个域名，各域名 catch-all 指向同一 Worker；不在列表中的收件域名直接拒收且不创建邮箱 |
-| 别名归一化与自动建箱 | 本地部分把 `.` `+` `-` 视为分隔符并取最后一个分隔符后的部分；不存在的地址自动创建无主邮箱 |
+| 别名归一化与自动建箱 | 入站先按原地址精确投递，未命中时把本地部分的 `.` `+` `-` 视为分隔符并取最后一个分隔符后的部分；不存在的地址自动创建无主邮箱，无主邮箱由管理员分配 |
 | 安全阅读 | HTML 邮件在 `sandbox=""` iframe 中渲染，清洗危险标签与属性，阻断脚本与邮件自带 CSS，远程图片默认阻止、按需显示 |
 | 验证码与预览 | 自动提取邮件验证码并在列表与阅读页高亮展示；列表展示发件人、主题、预览文本与相对时间 |
-| 邮件转发 | 邮箱级 `forward_to` 优先，其次按 `FORWARD_RULES` 前缀匹配，支持 `*` 兜底与 JSON / 键值对两种写法 |
-| 邮箱生成 | 支持随机字符、随机人名、自定义、粘贴批量四种方式，支持长度与数量滑块、候选全选/反选/换一批 |
-| 邮箱管理 | 搜索与多维筛选，批量放行/禁止登录、收藏、转发、绑定/解绑，行内编辑、改密、重置、置顶、删除 |
+| 邮件转发 | 邮箱上单独设置的转发地址优先，其次按 `FORWARD_RULES` 前缀匹配，支持 `*` 兜底与 JSON / 键值对两种写法 |
+| 邮箱生成 | 支持随机字符、随机人名、自定义、粘贴批量四种方式，支持长度与数量滑块、候选全选/反选/换一批；自定义用户名只可用小写字母、数字和下划线，粘贴的地址不能包含 `.` `+` `-` |
+| 邮箱管理 | 搜索与多维筛选，批量放行/禁止登录、收藏、转发、绑定/解绑，行内编辑、改密、重置、置顶、删除；放行登录前必须先设置密码 |
 | 发送邮件 | 支持 Resend、SendFlare、Cyberpersons 三渠道按发件域名自动路由，单发与批量发送并记录发件箱；Resend 支持查询、改期与取消 |
-| 用户与权限 | 管理员 / 普通用户 / 单邮箱登录三种身份；`can_send` 控制发信，邮箱配额与查看窗口，改密或禁用后旧会话立即失效 |
-| 开放 API | `/api/v1` 使用 API Key（`Authorization: Bearer` 或 `X-API-Key`），支持域名查询、批量建箱、邮件列表/详情/等待新邮件与每 Key 限流 |
-| 系统设置 | 收信数量、单封大小、收信频率、API Key 限流、默认查看窗口与会话有效期保存在数据库，保存后即时生效 |
-| 工程化 | Hono + D1 + R2 + React Router + TanStack Query；`npm test` 覆盖后端接口、权限、限流、收信、发件与前端纯函数 |
+| 用户与权限 | 管理员 / 普通用户 / 单邮箱登录三种身份；发件权限按用户开关，邮箱配额与查看窗口，改密或禁用后旧会话立即失效，改密同时吊销 API 密钥；邮箱转移、解绑或删除用户会清除邮箱密码、关闭登录并取消转发 |
+| 开放 API | `/api/v1` 使用 API Key（`Authorization: Bearer` 或 `X-API-Key`），支持域名查询、批量建箱、邮件列表/详情/等待新邮件；限流按用户计，名下 Key 共享 |
+| 系统设置 | 收信数量、单封大小、收信频率、全站邮箱上限、全站收信频率、发信限流与日配额、API Key 限流、默认查看窗口与会话有效期保存在数据库，保存后即时生效 |
 
 ## 开放 API
 
-使用「API 密钥」页面创建的密钥调用 `/api/v1` 接口（`Authorization: Bearer <key>` 或 `X-API-Key: <key>`）。支持域名查询、批量创建/认领邮箱、增量拉取邮件与验证码、长轮询等待新邮件、读取邮件详情与原始 EML、删除邮件与邮箱。
+使用「API 密钥」页面创建的密钥调用 `/api/v1` 接口（`Authorization: Bearer <key>` 或 `X-API-Key: <key>`）。支持域名查询、批量创建邮箱（认领无主邮箱仅限管理员的 Key）、增量拉取邮件与验证码、长轮询等待新邮件、读取邮件详情与原始 EML、删除邮件与邮箱。
 
 完整认证方式、限流规则、错误码与公共数据结构，以及每个接口的请求参数、返回字段和请求/响应示例，见：[docs/api.md](./docs/api.md)。
 
@@ -77,7 +76,7 @@ ephemail 是运行在 Cloudflare Workers 上的临时邮箱服务。项目通过
 
 <img src="./doc/screenshots/settings.png" width="800">
 
-> 收信限制 · API 与会话 · 默认邮箱登录查看窗口
+> 收信限制 · API 与会话 · 发信限制 · 默认邮箱登录查看窗口 · 关于项目
 
 ## 安装
 
@@ -98,7 +97,7 @@ MAIL_DOMAIN=example.test npm run dev
 npx cf d1 raw "TEMP_MAIL_DB-ephemail" --local --sql="$(cat d1-init.sql)"
 ```
 
-打开 `http://localhost:5173`，使用用户名 `admin` 与 `.dev.vars` 中的 `ADMIN_PASSWORD` 登录（首次登录自动创建管理员）。`MAIL_DOMAIN` 支持逗号或空白分隔多个域名；需要转发规则时可同时传入 `FORWARD_RULES`。
+打开 `http://localhost:5173`，使用用户名 `admin` 与 `.dev.vars` 中的 `ADMIN_PASSWORD` 登录（首次登录自动创建管理员）。`MAIL_DOMAIN` 支持逗号或空白分隔多个域名；需要转发规则时可同时传入 `FORWARD_RULES`。单邮箱登录需要先在「邮箱管理」给邮箱设置密码，再放行登录。
 
 本地模拟收信可向 `POST http://localhost:5173/cdn-cgi/local/email?from=<发件人>&to=<收件人>&format=json` 提交带 `Message-ID` 头的原始 EML（Miniflare 本地端点）。
 
@@ -126,7 +125,7 @@ npm run deploy        # 构建并部署到 Cloudflare
 |:---|:---|:---|
 | `MAIL_DOMAIN` | 文本绑定（环境变量） | 收信域名列表，逗号或空白分隔，自动转小写并去重；未设置时为空 |
 | `FORWARD_RULES` | 文本绑定（环境变量） | 转发规则，支持 JSON 数组 `[{"prefix":"vip","email":"vip@example.com"}]` 或 `prefix=email,...`；`*` 为兜底 |
-| `ADMIN_NAME` | 文本绑定 | 管理员用户名，`cloudflare.config.ts` 中默认 `admin` |
+| `ADMIN_NAME` | 文本绑定 | 管理员用户名，在 `cloudflare.config.ts` 中固定为 `admin` |
 | `ADMIN_PASSWORD` | Secret | 首次创建管理员账号时使用的初始密码 |
 | `JWT_TOKEN` | Secret | 会话 JWT 的 HS256 签名密钥 |
 | `RESEND_API_KEY` | Secret | Resend 发件密钥 |
@@ -135,7 +134,6 @@ npm run deploy        # 构建并部署到 Cloudflare
 
 - 发件渠道密钥支持三种格式：单密钥、`domain=key,...`、JSON 对象 `{"domain":"key"}`。配置了多域名映射时优先按发件人域名匹配，单密钥对所有域名兜底；同时配置多个渠道时，按 SendFlare → Resend → Cyberpersons 的顺序选择。
 - 本地开发时 Secret 写入 `.dev.vars`（已 git 忽略，模板见 `.dev.vars.example`）；纯文本绑定 `MAIL_DOMAIN` / `FORWARD_RULES` 通过环境变量传入，不从 `.dev.vars` 读取。
-- `RESEND_API_BASE_URL`、`SENDFLARE_API_BASE_URL`、`CYBERPERSONS_API_BASE_URL` 仅用于本地 `e2e` 模式或 Mock 测试，默认与生产为空字符串。
 
 ## 部署到 Cloudflare
 
@@ -154,7 +152,7 @@ npx cf r2 buckets create --name ephemail-eml
 npx cf d1 raw <database-id> --sql="$(cat d1-init.sql)"
 ```
 
-3. 按 `.dev.vars.example` 准备本地 `.dev.vars`（不要提交），填入 `ADMIN_PASSWORD`、`JWT_TOKEN` 与需要的发件渠道密钥。
+3. 按 `.dev.vars.example` 准备本地 `.dev.vars`（不要提交），填入 `ADMIN_PASSWORD`、`JWT_TOKEN` 与发件渠道密钥。五个键的行都要保留：不用的发件渠道留空，首次部署时缺少任何一个都会失败。
 
 4. 部署 Worker 并上传 secrets；域名为逗号或空白分隔的列表：
 
@@ -168,7 +166,29 @@ npx cf deploy --secrets-file .dev.vars
 
 5. 在 Cloudflare Email Routing 中为 `MAIL_DOMAIN` 中的每个域名开启邮件路由，并把 catch-all 规则指向 `ephemail` Worker。若使用 `cloudflare.config.ts` 注释中的 `triggers.email()`，按接入域名补充对应声明。
 
-部署完成后访问 Worker 地址，使用 `admin`（`ADMIN_NAME` 默认值）与 `ADMIN_PASSWORD` 首次登录，系统会自动创建管理员账号。
+部署完成后访问 Worker 地址，使用用户名 `admin` 与 `ADMIN_PASSWORD` 首次登录，系统会自动创建管理员账号。
+
+## 升级已有部署
+
+拉取新代码并重新部署后，对已有的 D1 数据库再执行一次初始化脚本。脚本可以重复执行，不会覆盖你在「系统设置」里改过的值；新增的表和默认设置都靠这一步补上：
+
+```bash
+npx cf d1 raw <database-id> --sql="$(cat d1-init.sql)"
+```
+
+这一步不能省。本次升级新增了配额表：漏掉时收信照常（收信配额不生效），发信会返回 503（`发信配额未启用，请先重新执行 d1-init.sql`），Worker 日志里会出现 `usage_counters_unavailable`。
+
+从 2026-12-22 之前的版本（提交 `2e90afa` 及更早）升级时，还有这些变化：
+
+- 所有已登录的用户和邮箱需要重新登录一次。
+- 升级前没有设置密码、用邮箱地址当密码登录的邮箱不能再登录。脚本会关闭这些邮箱的登录；要恢复，先给邮箱设置密码，再放行登录。
+- 无主邮箱只能由管理员分配，普通用户不能再认领（包括通过开放 API）。
+- 每个用户最多创建 10 个 API 密钥；限流按用户计，名下所有密钥共享；修改用户密码会吊销该用户的全部密钥。
+- 开放 API 对无权访问的邮箱与邮件统一返回 404；`GET /api/v1/wait` 改为每 2 秒查询一次。
+- 收信先按原地址精确投递，未命中时才做别名归一化；此前总是先归一化。
+- 自定义与粘贴的邮箱地址不能再包含 `.` `+` `-`。
+- 新增限制：批量操作一次最多 200 个邮箱；打开邮件详情每个账号每分钟最多 120 次。
+- 「系统设置」新增 4 个设置项：全站邮箱总数上限、全站每分钟收信上限、每个用户每分钟发信上限、每个用户每天发信上限。
 
 ## 技术栈
 

@@ -1,5 +1,5 @@
 # 本地开发 secrets：cf dev 从 .dev.vars 读取 bindings.secret()。
-# 请替换为真实值；未启用的发件渠道可删除对应行。
+# 请替换为真实值。部署到 Cloudflare 时下面五个键都必须保留：未启用的发件渠道留空，不要删行。
 ADMIN_PASSWORD=change-me
 JWT_TOKEN=change-me-to-a-long-random-secret
 RESEND_API_KEY=replace-with-resend-api-key
