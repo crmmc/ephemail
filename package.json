@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",
-    "hono": "^5.0.3",
+    "hono": "^5.0.5",
     "postal-mime": "^4.2.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
